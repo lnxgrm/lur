@@ -32,8 +32,19 @@ jobs:
           go vet ./...
           go test -race -v ./...
 
+  e2e-fedora:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and run Fedora E2E container
+        run: |
+          docker build -f Containerfile --target e2e-fedora -t lur-e2e .
+          docker run --rm lur-e2e
+
   release:
-    needs: test
+    needs: [test, e2e-fedora]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -54,10 +65,19 @@ jobs:
             --out-dir dist \
             --arches "amd64 arm64"
 
+      - name: Verify packaged release artifacts
+        run: |
+          ./scripts/verify-release.sh \
+            --version "${GITHUB_REF_NAME}" \
+            --dir dist \
+            --arches "amd64 arm64"
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "lur ${GITHUB_REF_NAME}" \
-            --generate-notes
+          ARGS=(release create "${GITHUB_REF_NAME}" dist/* --title "lur ${GITHUB_REF_NAME}" --generate-notes)
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            ARGS+=(--prerelease)
+          fi
+          gh "${ARGS[@]}"

@@ -26,7 +26,7 @@ lur doctor
 
 ### Option A: Release Bootstrap Script (Recommended)
 
-`scripts/bootstrap.sh` detects your architecture (`amd64` / `arm64`), downloads the latest GitHub Release archive alongside `SHA256SUMS`, verifies the checksum, and installs `lur` to `/usr/local/bin/lur` (with `sudo`) or `~/.local/bin/lur`:
+`scripts/bootstrap.sh` detects your architecture (`amd64` / `arm64`), fetches `latest.json` from GitHub Releases, downloads the static platform binary (`lur-linux-<arch>`), verifies its SHA-256 digest, and installs `lur` to `~/.local/bin/lur` (or a custom `--install-dir`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lnxgrm/lur/main/scripts/bootstrap.sh | bash

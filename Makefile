@@ -1,4 +1,4 @@
-.PHONY: tidy test e2e build-bin clean
+.PHONY: tidy test e2e build-bin package-release clean
 
 PODMAN ?= podman
 
@@ -25,7 +25,7 @@ build-bin:
 package-release:
 	@test -n "$(VERSION)" || (echo "Usage: make package-release VERSION=0.2.0" >&2 && exit 1)
 	$(PODMAN) run --rm -v "$(CURDIR):/src:Z" -w /src registry.fedoraproject.org/fedora:latest \
-		sh -c "dnf5 install -y -q golang && ./scripts/package-release.sh --version $(VERSION) --out-dir dist --arches 'amd64 arm64'"
+		sh -c "dnf5 install -y -q golang python3 && ./scripts/package-release.sh --version $(VERSION) --out-dir dist --arches 'amd64 arm64' && ./scripts/verify-release.sh --version $(VERSION) --dir dist --arches 'amd64 arm64'"
 
 clean:
 	rm -rf "$(CURDIR)/bin" "$(CURDIR)/dist" coverage.out
