@@ -1,0 +1,8 @@
+.git
+.env
+.gogs
+*.pass
+*.key
+bin/
+.lur-backup/
+coverage.out

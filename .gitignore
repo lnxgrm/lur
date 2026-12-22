@@ -1,0 +1,16 @@
+# Build artifacts
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+
+# Local env & secret files
+.env
+.gogs
+*.pass
+*.key
+
+# Staging / runtime scratch
+.lur-backup/
+coverage.out

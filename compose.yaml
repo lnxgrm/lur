@@ -1,0 +1,15 @@
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: test
+    volumes:
+      - .:/src:Z
+    command: ["sh", "-c", "go vet ./... && go test -race -v ./..."]
+
+  e2e-fedora:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: e2e-fedora
