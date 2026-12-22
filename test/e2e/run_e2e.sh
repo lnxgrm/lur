@@ -198,8 +198,9 @@ REL_DIR="/tmp/e2e-releases"
 MOCK_NEW_BIN="/tmp/e2e-lur-v999"
 UPD_BIN_DIR="/tmp/e2e-upd-bin"
 BOOT_BIN_DIR="/tmp/e2e-boot-bin"
-rm -rf "${REL_DIR}" "${MOCK_NEW_BIN}" "${UPD_BIN_DIR}" "${BOOT_BIN_DIR}"
-mkdir -p "${UPD_BIN_DIR}" "${BOOT_BIN_DIR}"
+BOOT_PIPE_DIR="/tmp/e2e-boot-pipe-bin"
+rm -rf "${REL_DIR}" "${MOCK_NEW_BIN}" "${UPD_BIN_DIR}" "${BOOT_BIN_DIR}" "${BOOT_PIPE_DIR}"
+mkdir -p "${UPD_BIN_DIR}" "${BOOT_BIN_DIR}" "${BOOT_PIPE_DIR}"
 
 cat > "${MOCK_NEW_BIN}" <<'EOF'
 #!/bin/sh
@@ -235,5 +236,10 @@ BOOT_OUT="$(bootstrap.sh --release-url http://127.0.0.1:18089 --install-dir "${B
 echo "${BOOT_OUT}" | grep -q "lur version 9.9.9"
 "${BOOT_BIN_DIR}/lur" --version | grep -q "lur version 9.9.9"
 echo "[OK] bootstrap.sh --release-url verified"
+
+BOOT_PIPE_OUT="$(bash -s -- --release-url http://127.0.0.1:18089 --install-dir "${BOOT_PIPE_DIR}" < /usr/local/bin/bootstrap.sh)"
+echo "${BOOT_PIPE_OUT}" | grep -q "lur version 9.9.9"
+"${BOOT_PIPE_DIR}/lur" --version | grep -q "lur version 9.9.9"
+echo "[OK] bootstrap.sh piped via stdin verified"
 
 echo "E2E PASSED"

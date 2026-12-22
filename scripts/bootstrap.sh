@@ -165,17 +165,20 @@ rclone version | sed -n '1p'
 
 echo "==> Installing lur binary to ${INSTALL_DIR}..."
 mkdir -p "${INSTALL_DIR}"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 
 if [[ -n "${RELEASE_URL}" ]]; then
   download_from_release_manifest "${RELEASE_URL}" "${INSTALL_DIR}/lur"
 elif [[ -n "${BINARY_URL}" ]]; then
   curl -fsSL "${BINARY_URL}" -o "${INSTALL_DIR}/lur"
   chmod 0755 "${INSTALL_DIR}/lur"
-elif [[ -x "${SCRIPT_DIR}/lur" ]]; then
+elif [[ -n "${SCRIPT_DIR}" && -x "${SCRIPT_DIR}/lur" ]]; then
   cp "${SCRIPT_DIR}/lur" "${INSTALL_DIR}/lur"
   chmod 0755 "${INSTALL_DIR}/lur"
-elif [[ -x "${SCRIPT_DIR}/../bin/lur" ]]; then
+elif [[ -n "${SCRIPT_DIR}" && -x "${SCRIPT_DIR}/../bin/lur" ]]; then
   cp "${SCRIPT_DIR}/../bin/lur" "${INSTALL_DIR}/lur"
   chmod 0755 "${INSTALL_DIR}/lur"
 else
