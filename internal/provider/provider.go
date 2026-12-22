@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"io"
 
 	"github.com/lnxgrm/lur/internal/manifest"
 )
@@ -53,6 +54,11 @@ type SystemdUserProvider interface {
 	Detect(ctx context.Context) bool
 	Capture(ctx context.Context, homeDir string) (*manifest.SystemdUserManifest, error)
 	ApplyRestore(ctx context.Context, homeDir string, src *manifest.SystemdUserManifest) []string
+}
+
+// OutputConfigurable allows providers to stream live command output when requested.
+type OutputConfigurable interface {
+	SetOutput(stdout, stderr io.Writer)
 }
 
 // PostRestoreHook runs safety & permission adjustments after files are restored.

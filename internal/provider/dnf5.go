@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +20,14 @@ const defaultReposDir = "/etc/yum.repos.d"
 type DNF5Provider struct {
 	runner   execx.Runner
 	reposDir string
+	out      io.Writer
+	errOut   io.Writer
+}
+
+// SetOutput configures optional streaming writers for live restore command output.
+func (d *DNF5Provider) SetOutput(stdout, stderr io.Writer) {
+	d.out = stdout
+	d.errOut = stderr
 }
 
 // NewDNF5Provider creates a DNF5Provider backed by runner.
@@ -183,9 +192,11 @@ func (d *DNF5Provider) ApplyRestore(ctx context.Context, delta PackageDelta, rep
 			}
 			args := append([]string{"install", "-y"}, urls...)
 			if _, err := d.runner.Run(ctx, execx.CmdSpec{
-				Name: "dnf5",
-				Args: args,
-				Sudo: true,
+				Name:   "dnf5",
+				Args:   args,
+				Stdout: d.out,
+				Stderr: d.errOut,
+				Sudo:   true,
 			}); err != nil {
 				warnings = append(warnings, fmt.Sprintf("failed to enable RPM Fusion: %v", err))
 			}
@@ -194,9 +205,11 @@ func (d *DNF5Provider) ApplyRestore(ctx context.Context, delta PackageDelta, rep
 
 	for _, copr := range delta.MissingCoprRepos {
 		if _, err := d.runner.Run(ctx, execx.CmdSpec{
-			Name: "dnf5",
-			Args: []string{"copr", "enable", "-y", copr},
-			Sudo: true,
+			Name:   "dnf5",
+			Args:   []string{"copr", "enable", "-y", copr},
+			Stdout: d.out,
+			Stderr: d.errOut,
+			Sudo:   true,
 		}); err != nil {
 			warnings = append(warnings, fmt.Sprintf("failed to enable COPR %s: %v", copr, err))
 		}
@@ -227,9 +240,11 @@ func (d *DNF5Provider) ApplyRestore(ctx context.Context, delta PackageDelta, rep
 	if len(delta.MissingPackages) > 0 {
 		args := append([]string{"install", "-y", "--skip-unavailable"}, delta.MissingPackages...)
 		if _, err := d.runner.Run(ctx, execx.CmdSpec{
-			Name: "dnf5",
-			Args: args,
-			Sudo: true,
+			Name:   "dnf5",
+			Args:   args,
+			Stdout: d.out,
+			Stderr: d.errOut,
+			Sudo:   true,
 		}); err != nil {
 			warnings = append(warnings, fmt.Sprintf("dnf5 package installation returned warnings/errors: %v", err))
 		}

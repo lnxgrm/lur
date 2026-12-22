@@ -13,6 +13,7 @@ import (
 	"github.com/lnxgrm/lur/internal/engine"
 	"github.com/lnxgrm/lur/internal/execx"
 	"github.com/lnxgrm/lur/internal/manifest"
+	"github.com/lnxgrm/lur/internal/progress"
 	"github.com/lnxgrm/lur/internal/provider"
 	"github.com/lnxgrm/lur/internal/target"
 )
@@ -76,6 +77,10 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 			osInfo := provider.DetectOS()
 			de := provider.DetectDesktopEnv()
 			reg := provider.DefaultRegistry(runner)
+			prog := progress.NewAuto(cmd.ErrOrStderr(), opts.NoProgress)
+
+			totalPhases := 1 + len(targets)
+			fmt.Fprintf(out, "[1/%d] Capturing system state...\n", totalPhases)
 
 			baseManifest := &manifest.Manifest{
 				SchemaVersion: manifest.SchemaVersion,
@@ -88,15 +93,19 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 			}
 			var artifacts manifest.StageArtifacts
 
+			stopCapture := prog.StartSpinner("Capturing packages, Flatpaks, desktop & systemd state")
+			var capturedLines []string
+			var captureWarnings []string
+
 			if cfg.Backup.Modules.Packages {
 				if pkgProv := reg.ActivePackageProvider(ctx); pkgProv != nil {
 					pm, repoArtifacts, capErr := pkgProv.Capture(ctx)
 					if capErr != nil {
-						fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] package capture failed: %v\n", capErr)
+						captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] package capture failed: %v", capErr))
 					} else {
 						baseManifest.Packages = pm
 						artifacts.RepoFiles = append(artifacts.RepoFiles, repoArtifacts...)
-						fmt.Fprintf(out, "Captured %d user-installed package(s) via %s\n", len(pm.UserInstalled), pm.Provider)
+						capturedLines = append(capturedLines, fmt.Sprintf("Captured %d user-installed package(s) via %s", len(pm.UserInstalled), pm.Provider))
 					}
 				}
 			}
@@ -106,10 +115,10 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 					if ap.Detect(ctx) {
 						fm, capErr := ap.Capture(ctx)
 						if capErr != nil {
-							fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] flatpak capture failed: %v\n", capErr)
+							captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] flatpak capture failed: %v", capErr))
 						} else {
 							baseManifest.Flatpak = fm
-							fmt.Fprintf(out, "Captured %d Flatpak app(s) and %d remote(s)\n", len(fm.Apps), len(fm.Remotes))
+							capturedLines = append(capturedLines, fmt.Sprintf("Captured %d Flatpak app(s) and %d remote(s)", len(fm.Apps), len(fm.Remotes)))
 						}
 						break
 					}
@@ -122,7 +131,7 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 					if dp.Detect(ctx, homeDir) {
 						dconfBytes, capErr := dp.Capture(ctx, homeDir, dm)
 						if capErr != nil {
-							fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s desktop capture failed: %v\n", dp.ID(), capErr)
+							captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] %s desktop capture failed: %v", dp.ID(), capErr))
 						} else if len(dconfBytes) > 0 {
 							artifacts.DconfDump = dconfBytes
 						}
@@ -136,18 +145,27 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 			if cfg.Backup.Modules.SystemdUser && reg.SystemdUser != nil && reg.SystemdUser.Detect(ctx) {
 				sm, capErr := reg.SystemdUser.Capture(ctx, homeDir)
 				if capErr != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] systemd-user capture failed: %v\n", capErr)
+					captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] systemd-user capture failed: %v", capErr))
 				} else if sm != nil {
 					baseManifest.SystemdUser = sm
 				}
+			}
+			stopCapture()
+
+			for _, w := range captureWarnings {
+				fmt.Fprintln(cmd.ErrOrStderr(), w)
+			}
+			for _, line := range capturedLines {
+				fmt.Fprintln(out, line)
 			}
 
 			stagingDir := manifest.DefaultStagingDir(homeDir)
 			failures := 0
 
-			for _, nt := range targets {
-				fmt.Fprintf(out, "\n==> Target %q (type=%s, profile=%s, dest=%s)\n",
-					nt.Name, nt.Target.Type, nt.Target.EffectiveProfile(), target.DestinationLabel(nt))
+			for idx, nt := range targets {
+				phase := idx + 2
+				fmt.Fprintf(out, "\n==> [%d/%d] Target %q (type=%s, profile=%s, dest=%s)\n",
+					phase, totalPhases, nt.Name, nt.Target.Type, nt.Target.EffectiveProfile(), target.DestinationLabel(nt))
 
 				rt, err := target.ResolveRuntime(ctx, runner, cfg, nt, true)
 				if err != nil {
@@ -190,7 +208,9 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 					ExcludeIfPresent: ".nobackup",
 					Tags:             tags,
 					DryRun:           opts.DryRun,
+					OnProgress:       prog.Update,
 				})
+				prog.FinishLine()
 				if err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "[FAIL] target %q backup failed: %v\n", nt.Name, err)
 					failures++
@@ -206,6 +226,7 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 					nt.Name, sum.SnapshotID, sum.FilesNew, sum.FilesChanged, sum.FilesUnmodified, sum.DataAdded)
 
 				if cfg.Retention.Enabled && !noPrune {
+					stopPrune := prog.StartSpinner(fmt.Sprintf("Applying retention & pruning %q", nt.Name))
 					fRes, fErr := eng.Forget(ctx, engine.RetentionPolicy{
 						KeepDaily:   cfg.Retention.KeepDaily,
 						KeepWeekly:  cfg.Retention.KeepWeekly,
@@ -213,6 +234,7 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 						Prune:       cfg.Retention.Prune,
 						DryRun:      opts.DryRun,
 					})
+					stopPrune()
 					if fErr != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] target %q retention forget/prune failed: %v\n", nt.Name, fErr)
 					} else if opts.Verbose || fRes.RemovedSnapshots > 0 {

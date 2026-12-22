@@ -24,6 +24,15 @@ type ApplyStats struct {
 // ApplyStagedHome moves/copies files from stagingRoot/<trimmed sourceHome> into targetHome
 // applying home-path mapping and conflict resolution.
 func ApplyStagedHome(stagingRoot, sourceHome, targetHome, strategy string, now time.Time) (ApplyStats, error) {
+	return ApplyStagedHomeWithProgress(stagingRoot, sourceHome, targetHome, strategy, now, nil)
+}
+
+// ApplyStagedHomeWithProgress applies staged files to targetHome while reporting per-file progress.
+func ApplyStagedHomeWithProgress(
+	stagingRoot, sourceHome, targetHome, strategy string,
+	now time.Time,
+	onProgress func(done, total int, currentPath string),
+) (ApplyStats, error) {
 	var stats ApplyStats
 	srcRoot := filepath.Join(stagingRoot, strings.TrimPrefix(filepath.Clean(sourceHome), "/"))
 	if _, err := os.Stat(srcRoot); err != nil {
@@ -32,6 +41,18 @@ func ApplyStagedHome(stagingRoot, sourceHome, targetHome, strategy string, now t
 
 	backupBase := filepath.Join(targetHome, ".lur-backup", now.Format("20060102-150405"))
 	manifestPrefix := filepath.ToSlash(manifest.StagingSubdir)
+
+	totalItems := 0
+	if onProgress != nil {
+		totalItems = countStagedItems(srcRoot, manifestPrefix)
+	}
+	processedItems := 0
+	reportItem := func(relSlash string) {
+		if onProgress != nil {
+			processedItems++
+			onProgress(processedItems, totalItems, relSlash)
+		}
+	}
 
 	err := filepath.WalkDir(srcRoot, func(srcPath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -74,8 +95,12 @@ func ApplyStagedHome(stagingRoot, sourceHome, targetHome, strategy string, now t
 				linkTarget = filepath.Join(targetHome, strings.TrimPrefix(linkTarget, sourceHome+"/"))
 			}
 			handled, err := handleExistingConflict(dstPath, rel, backupBase, strategy, &stats)
-			if err != nil || handled == conflictActionSkip {
+			if err != nil {
 				return err
+			}
+			if handled == conflictActionSkip {
+				reportItem(relSlash)
+				return nil
 			}
 			if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 				return err
@@ -84,6 +109,7 @@ func ApplyStagedHome(stagingRoot, sourceHome, targetHome, strategy string, now t
 				return err
 			}
 			stats.RestoredFiles++
+			reportItem(relSlash)
 			return nil
 		}
 
@@ -92,8 +118,12 @@ func ApplyStagedHome(stagingRoot, sourceHome, targetHome, strategy string, now t
 		}
 
 		handled, err := handleExistingConflict(dstPath, rel, backupBase, strategy, &stats)
-		if err != nil || handled == conflictActionSkip {
+		if err != nil {
 			return err
+		}
+		if handled == conflictActionSkip {
+			reportItem(relSlash)
+			return nil
 		}
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 			return err
@@ -102,10 +132,41 @@ func ApplyStagedHome(stagingRoot, sourceHome, targetHome, strategy string, now t
 			return err
 		}
 		stats.RestoredFiles++
+		reportItem(relSlash)
 		return nil
 	})
 
 	return stats, err
+}
+
+func countStagedItems(srcRoot, manifestPrefix string) int {
+	total := 0
+	_ = filepath.WalkDir(srcRoot, func(srcPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || srcPath == srcRoot {
+			return nil
+		}
+		rel, err := filepath.Rel(srcRoot, srcPath)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if relSlash == ".lur-backup" || strings.HasPrefix(relSlash, ".lur-backup/") ||
+			relSlash == manifestPrefix || strings.HasPrefix(relSlash, manifestPrefix+"/") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := os.Lstat(srcPath)
+		if err != nil {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			total++
+		}
+		return nil
+	})
+	return total
 }
 
 type conflictAction int

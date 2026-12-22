@@ -124,3 +124,44 @@ func TestApplyStagedHomeDifferentUserAndConflictStrategies(t *testing.T) {
 		t.Errorf("skip strategy modified file: %q", string(stillOld))
 	}
 }
+
+func TestApplyStagedHomeWithProgressReportsCounts(t *testing.T) {
+	tmp := t.TempDir()
+	sourceHome := "/home/olduser"
+	stagingRoot := filepath.Join(tmp, "staging")
+	stagedHome := filepath.Join(stagingRoot, "home", "olduser")
+
+	if err := os.MkdirAll(filepath.Join(stagedHome, "Documents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedHome, "Documents", "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedHome, "Documents", "b.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedHome, ".bashrc"), []byte("c"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	targetHome := filepath.Join(tmp, "target")
+	if err := os.MkdirAll(targetHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls int
+	var lastDone, lastTotal int
+	var lastPath string
+	stats, err := ApplyStagedHomeWithProgress(stagingRoot, sourceHome, targetHome, config.ConflictBackup, time.Now(), func(done, total int, rel string) {
+		calls++
+		lastDone = done
+		lastTotal = total
+		lastPath = rel
+	})
+	if err != nil {
+		t.Fatalf("ApplyStagedHomeWithProgress failed: %v", err)
+	}
+	if stats.RestoredFiles != 3 || calls != 3 || lastDone != 3 || lastTotal != 3 || lastPath == "" {
+		t.Errorf("unexpected progress counts: stats=%+v calls=%d lastDone=%d lastTotal=%d lastPath=%q", stats, calls, lastDone, lastTotal, lastPath)
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/lnxgrm/lur/internal/config"
 	"github.com/lnxgrm/lur/internal/execx"
+	"github.com/lnxgrm/lur/internal/progress"
 	"github.com/lnxgrm/lur/internal/provider"
 	"github.com/lnxgrm/lur/internal/restore"
 )
@@ -59,8 +60,11 @@ func newRestoreCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 				return err
 			}
 
+			prog := progress.NewAuto(cmd.ErrOrStderr(), opts.NoProgress)
 			reg := provider.DefaultRegistry(runner)
+			stopPlan := prog.StartSpinner("Loading snapshot and manifest")
 			plan, err := restore.BuildPlan(ctx, eng, reg, snapshotID, targetHome, strategy, mods, subPaths)
+			stopPlan()
 			if err != nil {
 				return err
 			}
@@ -83,7 +87,17 @@ func newRestoreCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 				}
 			}
 
-			rep, err := restore.Execute(ctx, eng, reg, plan, false)
+			liveOut := out
+			if opts.NoProgress {
+				liveOut = nil
+			}
+			rep, err := restore.ExecuteWithOptions(ctx, eng, reg, plan, restore.ExecuteOptions{
+				DryRun:   false,
+				Out:      out,
+				ErrOut:   cmd.ErrOrStderr(),
+				LiveOut:  liveOut,
+				Progress: prog,
+			})
 			if err != nil {
 				return err
 			}

@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"time"
+
+	"github.com/lnxgrm/lur/internal/progress"
 )
 
 // Snapshot represents a backup snapshot stored in the repository.
@@ -24,6 +26,7 @@ type BackupOpts struct {
 	ExcludeIfPresent string
 	Tags             []string
 	DryRun           bool
+	OnProgress       func(progress.Event)
 }
 
 // BackupSummary captures metrics from a completed backup.
@@ -46,6 +49,7 @@ type RestoreOpts struct {
 	TargetDir  string
 	Includes   []string
 	DryRun     bool
+	OnProgress func(progress.Event)
 }
 
 // RetentionPolicy configures snapshot pruning.

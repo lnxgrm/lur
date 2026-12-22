@@ -3,13 +3,24 @@ package restore
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/lnxgrm/lur/internal/engine"
+	"github.com/lnxgrm/lur/internal/progress"
 	"github.com/lnxgrm/lur/internal/provider"
 )
+
+// ExecuteOptions controls output streams and progress reporting during restore execution.
+type ExecuteOptions struct {
+	DryRun   bool
+	Out      io.Writer
+	ErrOut   io.Writer
+	LiveOut  io.Writer
+	Progress *progress.Reporter
+}
 
 // Report captures final execution results and non-fatal warnings.
 type Report struct {
@@ -19,27 +30,100 @@ type Report struct {
 
 // Execute runs the ordered, idempotent restore pipeline for an approved Plan.
 func Execute(ctx context.Context, eng engine.BackupEngine, reg *provider.Registry, plan *Plan, dryRun bool) (Report, error) {
+	return ExecuteWithOptions(ctx, eng, reg, plan, ExecuteOptions{DryRun: dryRun})
+}
+
+// ExecuteWithOptions runs the ordered restore pipeline with numbered phase headers, live streams, and progress updates.
+func ExecuteWithOptions(ctx context.Context, eng engine.BackupEngine, reg *provider.Registry, plan *Plan, opts ExecuteOptions) (Report, error) {
 	var rep Report
 	rep.Warnings = append(rep.Warnings, plan.Warnings...)
 
-	if dryRun {
+	if opts.DryRun {
 		return rep, nil
 	}
 
-	// 1. System packages & repositories
+	var pkgProv provider.PackageProvider
 	if plan.Modules.Packages && plan.Manifest.Packages != nil {
-		if pkgProv := reg.FindPackageProvider(plan.Manifest.Packages.Provider); pkgProv != nil && pkgProv.Detect(ctx) {
+		if p := reg.FindPackageProvider(plan.Manifest.Packages.Provider); p != nil && p.Detect(ctx) {
+			pkgProv = p
+		}
+	}
+
+	var flatpakProv provider.AppProvider
+	if plan.Modules.Flatpak && plan.Manifest.Flatpak != nil {
+		for _, a := range reg.Apps {
+			if a.ID() == "flatpak" && a.Detect(ctx) {
+				flatpakProv = a
+				break
+			}
+		}
+	}
+
+	var desktopProvs []provider.DesktopProvider
+	if plan.Modules.Desktop && plan.Manifest.Desktop != nil {
+		for _, dp := range reg.Desktops {
+			if dp.Detect(ctx, plan.TargetHome) {
+				desktopProvs = append(desktopProvs, dp)
+			}
+		}
+	}
+
+	hasSystemd := plan.Modules.SystemdUser && plan.Manifest.SystemdUser != nil && reg.SystemdUser != nil && reg.SystemdUser.Detect(ctx)
+	hasPostHooks := plan.Modules.Files && len(reg.PostHooks) > 0
+
+	totalSteps := 0
+	if pkgProv != nil {
+		totalSteps++
+	}
+	if flatpakProv != nil {
+		totalSteps++
+	}
+	if plan.Modules.Files {
+		totalSteps += 2 // 1) restic download to staging, 2) apply staged files to $HOME
+	}
+	if len(desktopProvs) > 0 {
+		totalSteps++
+	}
+	if hasSystemd {
+		totalSteps++
+	}
+	if hasPostHooks {
+		totalSteps++
+	}
+
+	step := 0
+	printPhase := func(msg string) {
+		step++
+		if opts.Out != nil && totalSteps > 0 {
+			_, _ = fmt.Fprintf(opts.Out, "\n[%d/%d] %s\n", step, totalSteps, msg)
+		}
+	}
+
+	// 1. System packages & repositories
+	if pkgProv != nil {
+		printPhase(fmt.Sprintf("Restoring system packages & repositories (%s)...", pkgProv.ID()))
+		if oc, ok := pkgProv.(provider.OutputConfigurable); ok && opts.LiveOut != nil {
+			oc.SetOutput(opts.LiveOut, opts.ErrOut)
 			rep.Warnings = append(rep.Warnings, pkgProv.ApplyRestore(ctx, plan.PackageDelta, plan.RepoFiles)...)
+			oc.SetOutput(nil, nil)
+		} else {
+			stop := opts.Progress.StartSpinner("Restoring system packages")
+			rep.Warnings = append(rep.Warnings, pkgProv.ApplyRestore(ctx, plan.PackageDelta, plan.RepoFiles)...)
+			stop()
 		}
 	}
 
 	// 2. Flatpak remotes & apps
-	if plan.Modules.Flatpak && plan.Manifest.Flatpak != nil {
-		for _, a := range reg.Apps {
-			if a.ID() == "flatpak" && a.Detect(ctx) {
-				rep.Warnings = append(rep.Warnings, a.ApplyRestore(ctx, plan.FlatpakDelta)...)
-				break
-			}
+	if flatpakProv != nil {
+		printPhase("Restoring Flatpak remotes & apps...")
+		if oc, ok := flatpakProv.(provider.OutputConfigurable); ok && opts.LiveOut != nil {
+			oc.SetOutput(opts.LiveOut, opts.ErrOut)
+			rep.Warnings = append(rep.Warnings, flatpakProv.ApplyRestore(ctx, plan.FlatpakDelta)...)
+			oc.SetOutput(nil, nil)
+		} else {
+			stop := opts.Progress.StartSpinner("Restoring Flatpak apps")
+			rep.Warnings = append(rep.Warnings, flatpakProv.ApplyRestore(ctx, plan.FlatpakDelta)...)
+			stop()
 		}
 	}
 
@@ -63,15 +147,43 @@ func Execute(ctx context.Context, eng engine.BackupEngine, reg *provider.Registr
 			}
 		}
 
-		if err := eng.Restore(ctx, engine.RestoreOpts{
+		printPhase("Downloading files from snapshot to staging...")
+		var restoreProgress func(progress.Event)
+		if opts.Progress != nil {
+			restoreProgress = opts.Progress.Update
+		}
+		err = eng.Restore(ctx, engine.RestoreOpts{
 			SnapshotID: plan.Snapshot.ID,
 			TargetDir:  stagingDir,
 			Includes:   includes,
-		}); err != nil {
+			OnProgress: restoreProgress,
+		})
+		opts.Progress.FinishLine()
+		if err != nil {
 			return rep, err
 		}
 
-		stats, err := ApplyStagedHome(stagingDir, plan.SourceHome, plan.TargetHome, plan.ConflictStrategy, time.Now())
+		printPhase(fmt.Sprintf("Applying restored files to %s (conflict=%s)...", plan.TargetHome, plan.ConflictStrategy))
+		var onStageProgress func(done, total int, currentPath string)
+		if opts.Progress != nil {
+			startTime := time.Now()
+			onStageProgress = func(done, total int, currentPath string) {
+				pct := 1.0
+				if total > 0 {
+					pct = float64(done) / float64(total)
+				}
+				opts.Progress.Update(progress.Event{
+					Phase:          "Applying files",
+					Percent:        pct,
+					FilesDone:      uint64(done),
+					TotalFiles:     uint64(total),
+					SecondsElapsed: uint64(time.Since(startTime).Seconds()),
+					CurrentItem:    currentPath,
+				})
+			}
+		}
+		stats, err := ApplyStagedHomeWithProgress(stagingDir, plan.SourceHome, plan.TargetHome, plan.ConflictStrategy, time.Now(), onStageProgress)
+		opts.Progress.FinishLine()
 		if err != nil {
 			return rep, fmt.Errorf("apply restored files: %w", err)
 		}
@@ -79,24 +191,31 @@ func Execute(ctx context.Context, eng engine.BackupEngine, reg *provider.Registr
 	}
 
 	// 4. Desktop settings
-	if plan.Modules.Desktop && plan.Manifest.Desktop != nil {
-		for _, dp := range reg.Desktops {
-			if dp.Detect(ctx, plan.TargetHome) {
-				rep.Warnings = append(rep.Warnings, dp.ApplyRestore(ctx, plan.TargetHome, plan.Manifest.Desktop, plan.DconfData)...)
-			}
+	if len(desktopProvs) > 0 {
+		printPhase("Restoring desktop settings...")
+		stop := opts.Progress.StartSpinner("Applying desktop settings")
+		for _, dp := range desktopProvs {
+			rep.Warnings = append(rep.Warnings, dp.ApplyRestore(ctx, plan.TargetHome, plan.Manifest.Desktop, plan.DconfData)...)
 		}
+		stop()
 	}
 
 	// 5. Systemd --user units
-	if plan.Modules.SystemdUser && plan.Manifest.SystemdUser != nil && reg.SystemdUser != nil && reg.SystemdUser.Detect(ctx) {
+	if hasSystemd {
+		printPhase("Enabling systemd --user units...")
+		stop := opts.Progress.StartSpinner("Enabling user systemd units")
 		rep.Warnings = append(rep.Warnings, reg.SystemdUser.ApplyRestore(ctx, plan.TargetHome, plan.Manifest.SystemdUser)...)
+		stop()
 	}
 
 	// 6. Post-restore safety hooks (SSH/GPG permissions + SELinux restorecon)
-	if plan.Modules.Files {
+	if hasPostHooks {
+		printPhase("Running post-restore permission & SELinux hooks...")
+		stop := opts.Progress.StartSpinner("Verifying SSH/GPG permissions & SELinux labels")
 		for _, hook := range reg.PostHooks {
 			rep.Warnings = append(rep.Warnings, hook.Run(ctx, plan.TargetHome)...)
 		}
+		stop()
 	}
 
 	return rep, nil

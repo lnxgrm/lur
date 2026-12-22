@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/lnxgrm/lur/internal/execx"
+	"github.com/lnxgrm/lur/internal/progress"
 )
 
 // ResticEngine implements BackupEngine using the restic CLI.
@@ -99,6 +100,118 @@ func (r *ResticEngine) Init(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+type resticBackupStatusEvent struct {
+	MessageType      string   `json:"message_type"`
+	SecondsElapsed   uint64   `json:"seconds_elapsed"`
+	SecondsRemaining uint64   `json:"seconds_remaining"`
+	PercentDone      float64  `json:"percent_done"`
+	TotalFiles       uint64   `json:"total_files"`
+	FilesDone        uint64   `json:"files_done"`
+	TotalBytes       uint64   `json:"total_bytes"`
+	BytesDone        uint64   `json:"bytes_done"`
+	CurrentFiles     []string `json:"current_files"`
+}
+
+type resticRestoreStatusEvent struct {
+	MessageType   string  `json:"message_type"`
+	SecondsElapsed uint64  `json:"seconds_elapsed"`
+	PercentDone   float64 `json:"percent_done"`
+	TotalFiles    uint64  `json:"total_files"`
+	FilesRestored uint64  `json:"files_restored"`
+	TotalBytes    uint64  `json:"total_bytes"`
+	BytesRestored uint64  `json:"bytes_restored"`
+}
+
+type jsonLineWriter struct {
+	buf    []byte
+	onLine func(string)
+}
+
+func (w *jsonLineWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		idx := bytes.IndexByte(w.buf, '\n')
+		if idx < 0 {
+			break
+		}
+		line := strings.TrimSpace(string(w.buf[:idx]))
+		w.buf = w.buf[idx+1:]
+		if line != "" && w.onLine != nil {
+			w.onLine(line)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *jsonLineWriter) Flush() {
+	if len(w.buf) > 0 {
+		line := strings.TrimSpace(string(w.buf))
+		w.buf = nil
+		if line != "" && w.onLine != nil {
+			w.onLine(line)
+		}
+	}
+}
+
+func withProgressFPS(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	hasFPS := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "RESTIC_PROGRESS_FPS=") {
+			hasFPS = true
+		}
+		out = append(out, kv)
+	}
+	if !hasFPS {
+		out = append(out, "RESTIC_PROGRESS_FPS=2")
+	}
+	return out
+}
+
+func handleResticBackupStatusLine(line string, cb func(progress.Event)) {
+	if cb == nil || !strings.HasPrefix(line, "{") {
+		return
+	}
+	var ev resticBackupStatusEvent
+	if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.MessageType != "status" {
+		return
+	}
+	item := ""
+	if len(ev.CurrentFiles) > 0 {
+		item = ev.CurrentFiles[0]
+	}
+	cb(progress.Event{
+		Phase:            "Backup",
+		Percent:          ev.PercentDone,
+		BytesDone:        ev.BytesDone,
+		TotalBytes:       ev.TotalBytes,
+		FilesDone:        ev.FilesDone,
+		TotalFiles:       ev.TotalFiles,
+		SecondsElapsed:   ev.SecondsElapsed,
+		SecondsRemaining: ev.SecondsRemaining,
+		CurrentItem:      item,
+	})
+}
+
+func handleResticRestoreStatusLine(line string, cb func(progress.Event)) {
+	if cb == nil || !strings.HasPrefix(line, "{") {
+		return
+	}
+	var ev resticRestoreStatusEvent
+	if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.MessageType != "status" {
+		return
+	}
+	cb(progress.Event{
+		Phase:          "Downloading files",
+		Percent:        ev.PercentDone,
+		BytesDone:      ev.BytesRestored,
+		TotalBytes:     ev.TotalBytes,
+		FilesDone:      ev.FilesRestored,
+		TotalFiles:     ev.TotalFiles,
+		SecondsElapsed: ev.SecondsElapsed,
+	})
+}
+
 type resticBackupEvent struct {
 	MessageType         string `json:"message_type"`
 	SnapshotID          string `json:"snapshot_id"`
@@ -156,11 +269,26 @@ func (r *ResticEngine) Backup(ctx context.Context, opts BackupOpts) (BackupSumma
 
 	args = append(args, opts.Paths...)
 
-	res, err := r.runner.Run(ctx, execx.CmdSpec{
+	spec := execx.CmdSpec{
 		Name: "restic",
 		Args: r.withExtraOpts(args...),
 		Env:  r.env,
-	})
+	}
+	var lw *jsonLineWriter
+	if opts.OnProgress != nil {
+		spec.Env = withProgressFPS(r.env)
+		lw = &jsonLineWriter{
+			onLine: func(line string) {
+				handleResticBackupStatusLine(line, opts.OnProgress)
+			},
+		}
+		spec.Stdout = lw
+	}
+
+	res, err := r.runner.Run(ctx, spec)
+	if lw != nil {
+		lw.Flush()
+	}
 	if err != nil {
 		return BackupSummary{}, fmt.Errorf("restic backup failed: %w", err)
 	}
@@ -299,6 +427,9 @@ func (r *ResticEngine) Restore(ctx context.Context, opts RestoreOpts) error {
 		return errors.New("SnapshotID and TargetDir are required for Restore")
 	}
 	args := []string{"restore", opts.SnapshotID, "--target", opts.TargetDir}
+	if opts.OnProgress != nil {
+		args = append(args, "--json")
+	}
 	for _, inc := range opts.Includes {
 		if inc != "" {
 			args = append(args, "--include", inc)
@@ -307,11 +438,26 @@ func (r *ResticEngine) Restore(ctx context.Context, opts RestoreOpts) error {
 	if opts.DryRun {
 		args = append(args, "--dry-run")
 	}
-	if _, err := r.runner.Run(ctx, execx.CmdSpec{
+	spec := execx.CmdSpec{
 		Name: "restic",
 		Args: r.withExtraOpts(args...),
 		Env:  r.env,
-	}); err != nil {
+	}
+	var lw *jsonLineWriter
+	if opts.OnProgress != nil {
+		spec.Env = withProgressFPS(r.env)
+		lw = &jsonLineWriter{
+			onLine: func(line string) {
+				handleResticRestoreStatusLine(line, opts.OnProgress)
+			},
+		}
+		spec.Stdout = lw
+	}
+	_, err := r.runner.Run(ctx, spec)
+	if lw != nil {
+		lw.Flush()
+	}
+	if err != nil {
 		return fmt.Errorf("restic restore failed: %w", err)
 	}
 	return nil

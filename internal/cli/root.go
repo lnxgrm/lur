@@ -21,6 +21,7 @@ type rootOptions struct {
 	RepoURI    string
 	Verbose    bool
 	DryRun     bool
+	NoProgress bool
 }
 
 // Execute runs the root lur CLI command.
@@ -43,6 +44,7 @@ func NewRootCmd(runner execx.Runner) *cobra.Command {
 	cmd.PersistentFlags().StringVar(&opts.RepoURI, "repo", "", "Restic repository URI override")
 	cmd.PersistentFlags().BoolVarP(&opts.Verbose, "verbose", "v", false, "Verbose output")
 	cmd.PersistentFlags().BoolVar(&opts.DryRun, "dry-run", false, "Simulate actions without writing changes")
+	cmd.PersistentFlags().BoolVar(&opts.NoProgress, "no-progress", false, "Disable live progress bars and spinners")
 
 	cmd.AddCommand(
 		newInitCmd(runner, opts),

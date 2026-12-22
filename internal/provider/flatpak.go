@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -14,6 +15,14 @@ import (
 // FlatpakProvider implements AppProvider for Flatpak remotes and applications.
 type FlatpakProvider struct {
 	runner execx.Runner
+	out    io.Writer
+	errOut io.Writer
+}
+
+// SetOutput configures optional streaming writers for live restore command output.
+func (f *FlatpakProvider) SetOutput(stdout, stderr io.Writer) {
+	f.out = stdout
+	f.errOut = stderr
 }
 
 // NewFlatpakProvider creates a FlatpakProvider backed by runner.
@@ -118,8 +127,10 @@ func (f *FlatpakProvider) ApplyRestore(ctx context.Context, delta FlatpakDelta) 
 		args = append(args, installationFlag(r.Installation))
 		args = append(args, r.Name, r.URL)
 		if _, err := f.runner.Run(ctx, execx.CmdSpec{
-			Name: "flatpak",
-			Args: args,
+			Name:   "flatpak",
+			Args:   args,
+			Stdout: f.out,
+			Stderr: f.errOut,
 		}); err != nil {
 			warnings = append(warnings, fmt.Sprintf("failed to add flatpak remote %s (%s): %v", r.Name, r.Installation, err))
 		}
@@ -128,8 +139,10 @@ func (f *FlatpakProvider) ApplyRestore(ctx context.Context, delta FlatpakDelta) 
 	for _, r := range delta.UnfilterNames {
 		args := []string{"remote-modify", installationFlag(r.Installation), "--no-filter", r.Name}
 		if _, err := f.runner.Run(ctx, execx.CmdSpec{
-			Name: "flatpak",
-			Args: args,
+			Name:   "flatpak",
+			Args:   args,
+			Stdout: f.out,
+			Stderr: f.errOut,
 		}); err != nil {
 			warnings = append(warnings, fmt.Sprintf("failed to remove filter on flatpak remote %s: %v", r.Name, err))
 		}
@@ -167,8 +180,10 @@ func (f *FlatpakProvider) ApplyRestore(ctx context.Context, delta FlatpakDelta) 
 		args := []string{"install", "-y", "--noninteractive", installationFlag(k.installation), k.origin}
 		args = append(args, ids...)
 		if _, err := f.runner.Run(ctx, execx.CmdSpec{
-			Name: "flatpak",
-			Args: args,
+			Name:   "flatpak",
+			Args:   args,
+			Stdout: f.out,
+			Stderr: f.errOut,
 		}); err != nil {
 			warnings = append(warnings, fmt.Sprintf("flatpak install from %s (%s) reported errors: %v", k.origin, k.installation, err))
 		}

@@ -226,7 +226,12 @@ lur backup --target nas --no-prune
 
 # Preview without modifying repository data
 lur --dry-run backup --target cloud
+
+# Disable live progress bars/spinners (useful in custom scripts)
+lur --no-progress backup
 ```
+
+Interactive terminals display numbered phases with a live single-line progress bar and spinner on `stderr`; non-interactive runs (`systemd --user`, pipes) automatically fall back to throttled plain status lines.
 
 ### Inspecting Snapshots
 

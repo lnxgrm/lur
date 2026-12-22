@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/lnxgrm/lur/internal/execx"
+	"github.com/lnxgrm/lur/internal/progress"
 )
 
 func TestParseResticBackupOutput(t *testing.T) {
@@ -23,6 +24,52 @@ func TestParseResticBackupOutput(t *testing.T) {
 	}
 	if sum.FilesNew != 12 || sum.FilesChanged != 3 || sum.DataAdded != 4096 {
 		t.Errorf("unexpected summary fields: %+v", sum)
+	}
+}
+
+func TestJSONLineWriterStreamsBackupAndRestoreStatus(t *testing.T) {
+	var backupEvents []progress.Event
+	bw := &jsonLineWriter{
+		onLine: func(line string) {
+			handleResticBackupStatusLine(line, func(ev progress.Event) {
+				backupEvents = append(backupEvents, ev)
+			})
+		},
+	}
+
+	chunk1 := `{"message_type":"status","seconds_elapsed":4,"seconds_remaining":12,"percent_done":0.25,"total_files":100,"files_done":25,"total_bytes":4096,`
+	chunk2 := `"bytes_done":1024,"current_files":["/home/user/docs/a.txt"]}` + "\n" + `{"message_type":"summary","files_new":100}` + "\n"
+	_, _ = bw.Write([]byte(chunk1))
+	if len(backupEvents) != 0 {
+		t.Fatalf("expected no event before newline, got %d", len(backupEvents))
+	}
+	_, _ = bw.Write([]byte(chunk2))
+	bw.Flush()
+
+	if len(backupEvents) != 1 {
+		t.Fatalf("expected 1 backup status event, got %d", len(backupEvents))
+	}
+	ev := backupEvents[0]
+	if ev.Percent != 0.25 || ev.BytesDone != 1024 || ev.TotalBytes != 4096 || ev.FilesDone != 25 || ev.SecondsRemaining != 12 || ev.CurrentItem != "/home/user/docs/a.txt" {
+		t.Errorf("unexpected backup event: %+v", ev)
+	}
+
+	var restoreEvents []progress.Event
+	rw := &jsonLineWriter{
+		onLine: func(line string) {
+			handleResticRestoreStatusLine(line, func(ev progress.Event) {
+				restoreEvents = append(restoreEvents, ev)
+			})
+		},
+	}
+	_, _ = rw.Write([]byte(`{"message_type":"status","seconds_elapsed":3,"percent_done":0.6,"total_files":50,"files_restored":30,"total_bytes":2000,"bytes_restored":1200}`))
+	rw.Flush()
+	if len(restoreEvents) != 1 {
+		t.Fatalf("expected 1 restore status event, got %d", len(restoreEvents))
+	}
+	rev := restoreEvents[0]
+	if rev.Percent != 0.6 || rev.BytesDone != 1200 || rev.TotalBytes != 2000 || rev.FilesDone != 30 || rev.TotalFiles != 50 || rev.SecondsElapsed != 3 {
+		t.Errorf("unexpected restore event: %+v", rev)
 	}
 }
 
