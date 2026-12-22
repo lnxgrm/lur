@@ -168,3 +168,72 @@ func TestCheckResolvesRelativeURLAfterRedirect(t *testing.T) {
 		t.Errorf("DownloadURL = %q, want %q", res.DownloadURL, want)
 	}
 }
+
+func TestCheckIgnoresCrossOriginCDNRedirect(t *testing.T) {
+	payload := []byte("#!/bin/sh\necho 'lur version 0.2.0'\n")
+	sum := sha256.Sum256(payload)
+	sha := hex.EncodeToString(sum[:])
+
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/github-production-release-asset/1234/uuid-manifest":
+			if r.URL.Query().Get("sig") != "abc" {
+				http.Error(w, "bad sig", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version: "0.2.0",
+				Assets: map[string]ReleaseAsset{
+					"linux/amd64": {
+						Filename: "lur-linux-amd64",
+						URL:      "lur-linux-amd64",
+						SHA256:   sha,
+					},
+				},
+			})
+		case "/github-production-release-asset/1234/uuid-bin":
+			if r.URL.Query().Get("sig") != "def" {
+				http.Error(w, "bad sig", http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write(payload)
+		default:
+			http.Error(w, "cdn error", 618)
+		}
+	}))
+	defer cdnSrv.Close()
+
+	var originSrv *httptest.Server
+	originSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest/download/latest.json":
+			http.Redirect(w, r, originSrv.URL+"/releases/download/v0.2.0/latest.json", http.StatusFound)
+		case "/releases/download/v0.2.0/latest.json":
+			http.Redirect(w, r, cdnSrv.URL+"/github-production-release-asset/1234/uuid-manifest?sig=abc", http.StatusFound)
+		case "/releases/download/v0.2.0/lur-linux-amd64":
+			http.Redirect(w, r, cdnSrv.URL+"/github-production-release-asset/1234/uuid-bin?sig=def", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer originSrv.Close()
+
+	ctx := context.Background()
+	res, err := Check(ctx, originSrv.Client(), originSrv.URL+"/releases/latest/download", "0.1.0", "linux/amd64")
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	want := originSrv.URL + "/releases/download/v0.2.0/lur-linux-amd64"
+	if res.DownloadURL != want {
+		t.Fatalf("DownloadURL = %q, want %q", res.DownloadURL, want)
+	}
+
+	targetBin := filepath.Join(t.TempDir(), "lur")
+	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho 'lur version 0.1.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(ctx, originSrv.Client(), execx.NewOSRunner(), res, targetBin); err != nil {
+		t.Fatalf("Apply across CDN redirect failed: %v", err)
+	}
+}

@@ -72,12 +72,33 @@ func Check(ctx context.Context, client *http.Client, baseURL, currentVersion, pl
 	if !strings.HasSuffix(manifestURL, ".json") {
 		manifestURL = strings.TrimRight(manifestURL, "/") + "/latest.json"
 	}
+	origURL, err := url.Parse(manifestURL)
+	if err != nil {
+		return CheckResult{}, fmt.Errorf("parse manifest URL %s: %w", manifestURL, err)
+	}
+
+	resolvedManifestURL := manifestURL
+	origCheck := client.CheckRedirect
+	checkClient := *client
+	checkClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if origCheck != nil {
+			if err := origCheck(req, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL != nil && strings.EqualFold(req.URL.Host, origURL.Host) && req.URL.RawQuery == "" {
+			resolvedManifestURL = req.URL.String()
+		}
+		return nil
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
 	if err != nil {
 		return CheckResult{}, fmt.Errorf("build request for %s: %w", manifestURL, err)
 	}
-	resp, err := client.Do(req)
+	resp, err := checkClient.Do(req)
 	if err != nil {
 		return CheckResult{}, fmt.Errorf("fetch release manifest %s: %w", manifestURL, err)
 	}
@@ -118,11 +139,7 @@ func Check(ctx context.Context, client *http.Client, baseURL, currentVersion, pl
 		return CheckResult{}, fmt.Errorf("release asset for %q has empty url/filename", platform)
 	}
 
-	finalManifestURL := manifestURL
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalManifestURL = resp.Request.URL.String()
-	}
-	dlURL, err := resolveAssetURL(finalManifestURL, assetRef)
+	dlURL, err := resolveAssetURL(resolvedManifestURL, assetRef)
 	if err != nil {
 		return CheckResult{}, err
 	}
