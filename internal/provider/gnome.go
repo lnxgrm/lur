@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/lnxgrm/lur/internal/execx"
@@ -67,8 +69,8 @@ func (g *GNOMEProvider) Capture(ctx context.Context, _ string, dst *manifest.Des
 	return []byte(res.Stdout), nil
 }
 
-// ApplyRestore loads dconf settings and re-enables user GNOME Shell extensions.
-func (g *GNOMEProvider) ApplyRestore(ctx context.Context, _ string, src *manifest.DesktopManifest, dconfData []byte) []string {
+// ApplyRestore loads dconf settings (ignoring locked distro keys) and re-enables GNOME Shell extensions.
+func (g *GNOMEProvider) ApplyRestore(ctx context.Context, homeDir string, src *manifest.DesktopManifest, dconfData []byte) []string {
 	var warnings []string
 	if src == nil || src.GNOME == nil {
 		return warnings
@@ -77,7 +79,7 @@ func (g *GNOMEProvider) ApplyRestore(ctx context.Context, _ string, src *manifes
 	if len(dconfData) > 0 {
 		if _, err := g.runner.Run(ctx, execx.CmdSpec{
 			Name:  "dconf",
-			Args:  []string{"load", "/"},
+			Args:  []string{"load", "-f", "/"},
 			Stdin: bytes.NewReader(dconfData),
 		}); err != nil {
 			warnings = append(warnings, fmt.Sprintf("dconf load failed: %v", err))
@@ -85,19 +87,131 @@ func (g *GNOMEProvider) ApplyRestore(ctx context.Context, _ string, src *manifes
 	}
 
 	if len(src.GNOME.EnabledExtensions) > 0 {
-		if _, err := g.runner.LookPath("gnome-extensions"); err == nil {
-			for _, ext := range src.GNOME.EnabledExtensions {
-				if _, err := g.runner.Run(ctx, execx.CmdSpec{
+		_, hasCLI := g.runner.LookPath("gnome-extensions")
+		var pendingRelogin []string
+
+		for _, ext := range src.GNOME.EnabledExtensions {
+			if hasCLI == nil {
+				_, err := g.runner.Run(ctx, execx.CmdSpec{
 					Name: "gnome-extensions",
 					Args: []string{"enable", ext},
-				}); err != nil {
-					warnings = append(warnings, fmt.Sprintf("could not enable GNOME extension %s: %v", ext, err))
+				})
+				if err == nil {
+					continue
 				}
+				if extensionExistsOnDisk(homeDir, ext) {
+					pendingRelogin = append(pendingRelogin, ext)
+				} else {
+					warnings = append(warnings, fmt.Sprintf("GNOME extension %s not found on disk (reinstall via Extension Manager): %v", ext, err))
+				}
+			} else if extensionExistsOnDisk(homeDir, ext) {
+				pendingRelogin = append(pendingRelogin, ext)
+			} else {
+				warnings = append(warnings, fmt.Sprintf("gnome-extensions CLI not found and extension %s is missing on disk; skipped", ext))
 			}
-		} else {
-			warnings = append(warnings, "gnome-extensions CLI not found; skipped re-enabling extensions")
+		}
+
+		if len(pendingRelogin) > 0 {
+			if err := ensureDconfEnabledExtensions(ctx, g.runner, pendingRelogin); err != nil {
+				warnings = append(warnings, fmt.Sprintf("could not update dconf enabled-extensions: %v", err))
+			}
+			warnings = append(warnings, fmt.Sprintf(
+				"%d GNOME extension(s) restored on disk and enabled in dconf (%s); log out and back in to activate them on Wayland",
+				len(pendingRelogin),
+				strings.Join(pendingRelogin, ", "),
+			))
 		}
 	}
 
 	return warnings
+}
+
+func extensionExistsOnDisk(homeDir, ext string) bool {
+	if ext == "" {
+		return false
+	}
+	candidates := []string{
+		filepath.Join("/usr/share/gnome-shell/extensions", ext),
+	}
+	if homeDir != "" {
+		candidates = append([]string{
+			filepath.Join(homeDir, ".local", "share", "gnome-shell", "extensions", ext),
+		}, candidates...)
+	}
+	for _, dir := range candidates {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureDconfEnabledExtensions(ctx context.Context, runner execx.Runner, want []string) error {
+	var existing []string
+	if res, err := runner.Run(ctx, execx.CmdSpec{
+		Name: "dconf",
+		Args: []string{"read", "/org/gnome/shell/enabled-extensions"},
+	}); err == nil {
+		existing = parseGVariantStringList(res.Stdout)
+	}
+
+	seen := make(map[string]bool, len(existing))
+	merged := make([]string, 0, len(existing)+len(want))
+	for _, item := range existing {
+		if item != "" && !seen[item] {
+			seen[item] = true
+			merged = append(merged, item)
+		}
+	}
+
+	added := false
+	for _, ext := range want {
+		if ext != "" && !seen[ext] {
+			seen[ext] = true
+			merged = append(merged, ext)
+			added = true
+		}
+	}
+	if !added {
+		return nil
+	}
+
+	_, err := runner.Run(ctx, execx.CmdSpec{
+		Name: "dconf",
+		Args: []string{"write", "/org/gnome/shell/enabled-extensions", formatGVariantStringList(merged)},
+	})
+	return err
+}
+
+func parseGVariantStringList(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "@as []" || s == "[]" {
+		return nil
+	}
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		item := strings.TrimSpace(part)
+		item = strings.Trim(item, `'"`)
+		if item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func formatGVariantStringList(items []string) string {
+	if len(items) == 0 {
+		return "@as []"
+	}
+	quoted := make([]string, 0, len(items))
+	for _, item := range items {
+		escaped := strings.ReplaceAll(item, "'", `\'`)
+		quoted = append(quoted, "'"+escaped+"'")
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
