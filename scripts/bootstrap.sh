@@ -63,12 +63,28 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+run_interactive() {
+  if [[ ! -t 0 ]] && (: </dev/tty) 2>/dev/null; then
+    "$@" </dev/tty
+  else
+    "$@"
+  fi
+}
+
+exec_interactive() {
+  if [[ ! -t 0 ]] && (: </dev/tty) 2>/dev/null; then
+    exec "$@" </dev/tty
+  else
+    exec "$@"
+  fi
+}
+
 install_pkg() {
   local pkg="$1"
   if command -v dnf5 >/dev/null 2>&1; then
-    sudo dnf5 install -y "${pkg}"
+    run_interactive sudo dnf5 install -y "${pkg}"
   elif command -v dnf >/dev/null 2>&1; then
-    sudo dnf install -y "${pkg}"
+    run_interactive sudo dnf install -y "${pkg}"
   else
     echo "ERROR: ${pkg} not found and neither dnf5 nor dnf is available." >&2
     exit 1
@@ -103,7 +119,13 @@ download_from_release_manifest() {
   tmp_bin="$(mktemp "${dest}.tmp.XXXXXX")"
   trap 'rm -f "${tmp_json}" "${tmp_bin}"' RETURN
 
-  curl -fsSL "${manifest_url}" -o "${tmp_json}"
+  if ! curl -fsSL "${manifest_url}" -o "${tmp_json}"; then
+    echo "ERROR: Failed to fetch release manifest from ${manifest_url}." >&2
+    if [[ "${base_url}" == "${DEFAULT_RELEASE_URL}" ]]; then
+      echo "Hint: If no stable release exists yet, pass --release-url https://github.com/lnxgrm/lur/releases/download/<tag>" >&2
+    fi
+    exit 1
+  fi
 
   local asset_info
   if command -v python3 >/dev/null 2>&1; then
@@ -194,13 +216,13 @@ fi
 
 if [[ -n "${SMB_URI}" ]]; then
   echo "==> Starting interactive SMB restore from ${SMB_URI}..."
-  exec "${INSTALL_DIR}/lur" restore --smb "${SMB_URI}"
+  exec_interactive "${INSTALL_DIR}/lur" restore --smb "${SMB_URI}"
 elif [[ -n "${GDRIVE_PATH}" ]]; then
   echo "==> Starting interactive Google Drive restore from ${GDRIVE_PATH}..."
-  exec "${INSTALL_DIR}/lur" restore --gdrive "${GDRIVE_PATH}"
+  exec_interactive "${INSTALL_DIR}/lur" restore --gdrive "${GDRIVE_PATH}"
 elif [[ -n "${REPO_URI}" ]]; then
   echo "==> Starting interactive restore from ${REPO_URI}..."
-  exec "${INSTALL_DIR}/lur" restore --repo "${REPO_URI}"
+  exec_interactive "${INSTALL_DIR}/lur" restore --repo "${REPO_URI}"
 fi
 
 echo
