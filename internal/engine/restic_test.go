@@ -131,6 +131,33 @@ func TestResticRealIntegration(t *testing.T) {
 	if len(snaps) != 1 {
 		t.Fatalf("expected 1 snapshot, got %d", len(snaps))
 	}
+	if snaps[0].Summary == nil || snaps[0].Summary.TotalBytesProcessed == 0 {
+		t.Errorf("expected populated snapshot summary, got %+v", snaps[0].Summary)
+	}
+
+	entries, err := eng.ListFileEntries(ctx, snaps[0].ID, srcDir)
+	if err != nil {
+		t.Fatalf("ListFileEntries failed: %v", err)
+	}
+	wantPath := filepath.Join(srcDir, "sub", "hello.txt")
+	foundEntry := false
+	for _, e := range entries {
+		if e.Path == wantPath && e.Size == uint64(len("hello-lur")) {
+			foundEntry = true
+		}
+	}
+	if !foundEntry {
+		t.Errorf("expected entry %q with size %d in %+v", wantPath, len("hello-lur"), entries)
+	}
+
+	snapStats, err := eng.Stats(ctx, snaps[0].ID, "raw-data")
+	if err != nil || snapStats.TotalSize == 0 {
+		t.Fatalf("snapshot Stats failed: stats=%+v err=%v", snapStats, err)
+	}
+	repoStats, err := eng.Stats(ctx, "", "raw-data")
+	if err != nil || repoStats.SnapshotsCount < 1 || repoStats.TotalSize == 0 {
+		t.Fatalf("repo Stats failed: stats=%+v err=%v", repoStats, err)
+	}
 
 	dumped, err := eng.DumpFile(ctx, snaps[0].ID, filepath.Join(srcDir, "sub", "hello.txt"))
 	if err != nil {

@@ -385,13 +385,29 @@ type resticLsEntry struct {
 	StructType  string `json:"struct_type"`
 	Type        string `json:"type"`
 	Path        string `json:"path"`
+	Size        uint64 `json:"size"`
 }
 
 // ListFiles lists file paths under subPath inside a snapshot.
 func (r *ResticEngine) ListFiles(ctx context.Context, snapshotID, subPath string) ([]string, error) {
-	args := []string{"ls", "--json", snapshotID}
+	entries, err := r.ListFileEntries(ctx, snapshotID, subPath)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, len(entries))
+	for i, e := range entries {
+		files[i] = e.Path
+	}
+	return files, nil
+}
+
+// ListFileEntries lists file paths and sizes under subPath inside a snapshot.
+func (r *ResticEngine) ListFileEntries(ctx context.Context, snapshotID, subPath string) ([]FileEntry, error) {
+	args := []string{"ls", "--json"}
 	if subPath != "" {
-		args = append(args, subPath)
+		args = append(args, "--recursive", snapshotID, subPath)
+	} else {
+		args = append(args, snapshotID)
 	}
 	res, err := r.runner.Run(ctx, execx.CmdSpec{
 		Name: "restic",
@@ -402,7 +418,7 @@ func (r *ResticEngine) ListFiles(ctx context.Context, snapshotID, subPath string
 		return nil, fmt.Errorf("restic ls failed: %w", err)
 	}
 
-	var files []string
+	var entries []FileEntry
 	scanner := bufio.NewScanner(strings.NewReader(res.Stdout))
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -415,10 +431,37 @@ func (r *ResticEngine) ListFiles(ctx context.Context, snapshotID, subPath string
 			continue
 		}
 		if entry.Type == "file" && entry.Path != "" {
-			files = append(files, entry.Path)
+			entries = append(entries, FileEntry{
+				Path: entry.Path,
+				Size: entry.Size,
+			})
 		}
 	}
-	return files, scanner.Err()
+	return entries, scanner.Err()
+}
+
+// Stats queries repository or single-snapshot size statistics via `restic stats --json`.
+func (r *ResticEngine) Stats(ctx context.Context, snapshotID, mode string) (RepoStats, error) {
+	if strings.TrimSpace(mode) == "" {
+		mode = "raw-data"
+	}
+	args := []string{"stats", "--json", "--mode", mode}
+	if strings.TrimSpace(snapshotID) != "" {
+		args = append(args, snapshotID)
+	}
+	res, err := r.runner.Run(ctx, execx.CmdSpec{
+		Name: "restic",
+		Args: r.withExtraOpts(args...),
+		Env:  r.env,
+	})
+	if err != nil {
+		return RepoStats{}, fmt.Errorf("restic stats failed: %w", err)
+	}
+	var stats RepoStats
+	if err := json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &stats); err != nil {
+		return RepoStats{}, fmt.Errorf("parse restic stats JSON: %w", err)
+	}
+	return stats, nil
 }
 
 // Restore extracts snapshot contents to opts.TargetDir.

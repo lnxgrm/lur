@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/lnxgrm/lur/internal/execx"
+	"github.com/lnxgrm/lur/internal/progress"
 	"github.com/lnxgrm/lur/internal/restore"
 )
 
@@ -36,7 +37,7 @@ func newListCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 			}
 
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tTIME\tTARGET\tPROFILE\tHOST\tUSER\tTAGS")
+			fmt.Fprintln(tw, "ID\tTIME\tTARGET\tPROFILE\tSIZE\tFILES\tHOST\tUSER\tTAGS")
 			for _, s := range snaps {
 				id := s.ShortID
 				if id == "" && len(s.ID) >= 8 {
@@ -44,11 +45,19 @@ func newListCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 				}
 				tgt := emptyFallback(restore.ExtractTagValue(s, "lur:target="), "-")
 				prof := emptyFallback(restore.ExtractTagValue(s, "lur:profile="), "-")
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				sizeCol := "-"
+				filesCol := "-"
+				if s.Summary != nil {
+					sizeCol = progress.FormatBytes(s.Summary.TotalBytesProcessed)
+					filesCol = fmt.Sprintf("%d", s.Summary.TotalFilesProcessed)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 					id,
 					s.Time.Local().Format("2006-01-02 15:04:05"),
 					tgt,
 					prof,
+					sizeCol,
+					filesCol,
 					s.Hostname,
 					s.Username,
 					strings.Join(s.Tags, ","),

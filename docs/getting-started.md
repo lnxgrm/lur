@@ -236,13 +236,22 @@ Interactive terminals display numbered phases with a live single-line progress b
 ### Inspecting Snapshots
 
 ```bash
-# List snapshots on default target (or --target cloud)
+# List snapshots with logical size and file count
 lur list
 lur list --target cloud
 
-# Inspect manifest details (packages, Flatpaks, desktop, units) for latest or a snapshot ID
+# Inspect manifest summary + directory storage breakdown
 lur inspect
 lur inspect a1b2c3d4 --target nas
+
+# Drill down deeper into a subdirectory and find the largest individual files
+lur inspect --depth 2 --path .var/app --largest-files 10
+
+# Include physical deduplicated/compressed repository stats (restic stats --mode raw-data)
+lur inspect --repo-stats
+
+# List exact captured packages, Flatpak apps, GNOME extensions, and user systemd units
+lur inspect --packages --flatpak --extensions --systemd
 ```
 
 ---
