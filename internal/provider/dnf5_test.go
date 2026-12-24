@@ -111,3 +111,38 @@ func TestDNF5PlanRestore(t *testing.T) {
 		t.Errorf("expected missing copr and custom repo, got %+v", delta)
 	}
 }
+
+func TestDNF5ApplyRestoreRunsUpgradeRefresh(t *testing.T) {
+	reposDir := t.TempDir()
+	mock := execx.NewMockRunner()
+
+	p := NewDNF5Provider(mock)
+	p.reposDir = reposDir
+
+	repoContent := []byte("[custom]\nname=Custom\n")
+	warnings := p.ApplyRestore(context.Background(), PackageDelta{
+		MissingCoprRepos:   []string{"copr.fedorainfracloud.org/fluhus/gnome-googledrive"},
+		MissingCustomRepos: []manifest.CustomRepoRef{{Filename: "custom.repo", SHA256: manifest.SHA256Hex(repoContent)}},
+		MissingPackages:    []string{"neovim"},
+	}, map[string][]byte{"custom.repo": repoContent})
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+
+	if len(mock.Calls) != 4 {
+		t.Fatalf("expected 4 runner calls (copr, tee, install, upgrade), got %d: %+v", len(mock.Calls), mock.Calls)
+	}
+	if mock.Calls[0].Spec.Name != "dnf5" || !slices.Equal(mock.Calls[0].Spec.Args, []string{"copr", "enable", "-y", "copr.fedorainfracloud.org/fluhus/gnome-googledrive"}) {
+		t.Errorf("unexpected call[0]: %+v", mock.Calls[0].Spec)
+	}
+	if mock.Calls[1].Spec.Name != "tee" || !mock.Calls[1].Spec.Sudo {
+		t.Errorf("unexpected call[1]: %+v", mock.Calls[1].Spec)
+	}
+	if mock.Calls[2].Spec.Name != "dnf5" || !slices.Equal(mock.Calls[2].Spec.Args, []string{"install", "-y", "--skip-unavailable", "neovim"}) || !mock.Calls[2].Spec.Sudo {
+		t.Errorf("unexpected call[2]: %+v", mock.Calls[2].Spec)
+	}
+	last := mock.Calls[3].Spec
+	if last.Name != "dnf5" || !slices.Equal(last.Args, []string{"upgrade", "-y", "--refresh"}) || !last.Sudo {
+		t.Errorf("expected final call to be sudo dnf5 upgrade -y --refresh, got %+v", last)
+	}
+}

@@ -307,6 +307,9 @@ func PrintPlan(w io.Writer, p *Plan) {
 			}
 			_, _ = fmt.Fprintf(w, "    Custom .repo files to install in /etc/yum.repos.d/: %s\n", strings.Join(names, ", "))
 		}
+		if p.Manifest.Packages.Provider == "dnf5" {
+			_, _ = fmt.Fprintln(w, "    Post-install upgrade: dnf5 upgrade -y --refresh")
+		}
 	}
 
 	if p.Modules.Flatpak && p.Manifest.Flatpak != nil {

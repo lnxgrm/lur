@@ -250,6 +250,16 @@ func (d *DNF5Provider) ApplyRestore(ctx context.Context, delta PackageDelta, rep
 		}
 	}
 
+	if _, err := d.runner.Run(ctx, execx.CmdSpec{
+		Name:   "dnf5",
+		Args:   []string{"upgrade", "-y", "--refresh"},
+		Stdout: d.out,
+		Stderr: d.errOut,
+		Sudo:   true,
+	}); err != nil {
+		warnings = append(warnings, fmt.Sprintf("dnf5 upgrade --refresh returned warnings/errors: %v", err))
+	}
+
 	return warnings
 }
 
