@@ -61,7 +61,7 @@ func resolveGDriveRuntime(targetName string, gd *config.GDriveConfig) (string, [
 	if tps <= 0 {
 		tps = DefaultGDriveTPSLimit
 	}
-	opts := []string{"-o", fmt.Sprintf("rclone.args=serve restic --stdio --tpslimit=%d", tps)}
+	opts := []string{"-o", fmt.Sprintf("rclone.args=serve restic --stdio --tpslimit=%d --drive-chunk-size=64M --fast-list", tps)}
 	uri := fmt.Sprintf("rclone:%s:%s", remote, strings.Trim(gd.Path, "/"))
 	return uri, env, opts, confPath, nil
 }

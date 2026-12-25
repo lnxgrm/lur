@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -94,63 +95,118 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 			var artifacts manifest.StageArtifacts
 
 			stopCapture := prog.StartSpinner("Capturing packages, Flatpaks, desktop & systemd state")
-			var capturedLines []string
-			var captureWarnings []string
+			var (
+				capWG            sync.WaitGroup
+				pkgManifest      *manifest.PackageManifest
+				pkgRepoArtifacts []manifest.RepoFileArtifact
+				pkgWarn          string
+				fpManifest       *manifest.FlatpakManifest
+				fpWarn           string
+				deskManifest     *manifest.DesktopManifest
+				dconfBytes       []byte
+				deskWarns        []string
+				sysManifest      *manifest.SystemdUserManifest
+				sysWarn          string
+			)
 
 			if cfg.Backup.Modules.Packages {
-				if pkgProv := reg.ActivePackageProvider(ctx); pkgProv != nil {
-					pm, repoArtifacts, capErr := pkgProv.Capture(ctx)
-					if capErr != nil {
-						captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] package capture failed: %v", capErr))
-					} else {
-						baseManifest.Packages = pm
-						artifacts.RepoFiles = append(artifacts.RepoFiles, repoArtifacts...)
-						capturedLines = append(capturedLines, fmt.Sprintf("Captured %d user-installed package(s) via %s", len(pm.UserInstalled), pm.Provider))
+				capWG.Add(1)
+				go func() {
+					defer capWG.Done()
+					if pkgProv := reg.ActivePackageProvider(ctx); pkgProv != nil {
+						pm, repoArtifacts, capErr := pkgProv.Capture(ctx)
+						if capErr != nil {
+							pkgWarn = fmt.Sprintf("[WARN] package capture failed: %v", capErr)
+						} else {
+							pkgManifest = pm
+							pkgRepoArtifacts = repoArtifacts
+						}
 					}
-				}
+				}()
 			}
 
 			if cfg.Backup.Modules.Flatpak {
-				for _, ap := range reg.Apps {
-					if ap.Detect(ctx) {
-						fm, capErr := ap.Capture(ctx)
-						if capErr != nil {
-							captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] flatpak capture failed: %v", capErr))
-						} else {
-							baseManifest.Flatpak = fm
-							capturedLines = append(capturedLines, fmt.Sprintf("Captured %d Flatpak app(s) and %d remote(s)", len(fm.Apps), len(fm.Remotes)))
+				capWG.Add(1)
+				go func() {
+					defer capWG.Done()
+					for _, ap := range reg.Apps {
+						if ap.Detect(ctx) {
+							fm, capErr := ap.Capture(ctx)
+							if capErr != nil {
+								fpWarn = fmt.Sprintf("[WARN] flatpak capture failed: %v", capErr)
+							} else {
+								fpManifest = fm
+							}
+							break
 						}
-						break
 					}
-				}
+				}()
 			}
 
 			if cfg.Backup.Modules.Desktop {
-				dm := &manifest.DesktopManifest{}
-				for _, dp := range reg.Desktops {
-					if dp.Detect(ctx, homeDir) {
-						dconfBytes, capErr := dp.Capture(ctx, homeDir, dm)
-						if capErr != nil {
-							captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] %s desktop capture failed: %v", dp.ID(), capErr))
-						} else if len(dconfBytes) > 0 {
-							artifacts.DconfDump = dconfBytes
+				capWG.Add(1)
+				go func() {
+					defer capWG.Done()
+					dm := &manifest.DesktopManifest{}
+					for _, dp := range reg.Desktops {
+						if dp.Detect(ctx, homeDir) {
+							dc, capErr := dp.Capture(ctx, homeDir, dm)
+							if capErr != nil {
+								deskWarns = append(deskWarns, fmt.Sprintf("[WARN] %s desktop capture failed: %v", dp.ID(), capErr))
+							} else if len(dc) > 0 {
+								dconfBytes = dc
+							}
 						}
 					}
-				}
-				if dm.GNOME != nil || dm.KDE != nil {
-					baseManifest.Desktop = dm
-				}
+					if dm.GNOME != nil || dm.KDE != nil {
+						deskManifest = dm
+					}
+				}()
 			}
 
 			if cfg.Backup.Modules.SystemdUser && reg.SystemdUser != nil && reg.SystemdUser.Detect(ctx) {
-				sm, capErr := reg.SystemdUser.Capture(ctx, homeDir)
-				if capErr != nil {
-					captureWarnings = append(captureWarnings, fmt.Sprintf("[WARN] systemd-user capture failed: %v", capErr))
-				} else if sm != nil {
-					baseManifest.SystemdUser = sm
-				}
+				capWG.Add(1)
+				go func() {
+					defer capWG.Done()
+					sm, capErr := reg.SystemdUser.Capture(ctx, homeDir)
+					if capErr != nil {
+						sysWarn = fmt.Sprintf("[WARN] systemd-user capture failed: %v", capErr)
+					} else if sm != nil {
+						sysManifest = sm
+					}
+				}()
 			}
+
+			capWG.Wait()
 			stopCapture()
+
+			var capturedLines []string
+			var captureWarnings []string
+			if pkgWarn != "" {
+				captureWarnings = append(captureWarnings, pkgWarn)
+			} else if pkgManifest != nil {
+				baseManifest.Packages = pkgManifest
+				artifacts.RepoFiles = append(artifacts.RepoFiles, pkgRepoArtifacts...)
+				capturedLines = append(capturedLines, fmt.Sprintf("Captured %d user-installed package(s) via %s", len(pkgManifest.UserInstalled), pkgManifest.Provider))
+			}
+			if fpWarn != "" {
+				captureWarnings = append(captureWarnings, fpWarn)
+			} else if fpManifest != nil {
+				baseManifest.Flatpak = fpManifest
+				capturedLines = append(capturedLines, fmt.Sprintf("Captured %d Flatpak app(s) and %d remote(s)", len(fpManifest.Apps), len(fpManifest.Remotes)))
+			}
+			captureWarnings = append(captureWarnings, deskWarns...)
+			if len(dconfBytes) > 0 {
+				artifacts.DconfDump = dconfBytes
+			}
+			if deskManifest != nil {
+				baseManifest.Desktop = deskManifest
+			}
+			if sysWarn != "" {
+				captureWarnings = append(captureWarnings, sysWarn)
+			} else if sysManifest != nil {
+				baseManifest.SystemdUser = sysManifest
+			}
 
 			for _, w := range captureWarnings {
 				fmt.Fprintln(cmd.ErrOrStderr(), w)
@@ -208,6 +264,7 @@ func newBackupCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 					ExcludeIfPresent: ".nobackup",
 					Tags:             tags,
 					DryRun:           opts.DryRun,
+					ReadConcurrency:  rt.ReadConcurrency,
 					OnProgress:       prog.Update,
 				})
 				prog.FinishLine()

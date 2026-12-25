@@ -168,3 +168,52 @@ func TestMultiTargetConfigAndProfiles(t *testing.T) {
 		t.Errorf("full profile should include homeDir, got %v", nasPaths)
 	}
 }
+
+func TestResolvePerformanceDefaultsOverridesAndExcludes(t *testing.T) {
+	cfg := DefaultConfig("")
+	cfg.Performance = PerformanceConfig{ReadConcurrency: 8}
+
+	smb := TargetConfig{Type: TargetSMB, SMB: &SMBConfig{Host: "nas", Share: "bak"}}
+	effSMB := ResolvePerformance(cfg, smb)
+	if effSMB.Compression != "auto" || effSMB.ReadConcurrency != 8 || effSMB.PackSizeMiB != 32 || effSMB.Connections != 12 {
+		t.Errorf("unexpected SMB performance config: %+v", effSMB)
+	}
+
+	gd := TargetConfig{
+		Type:        TargetGDrive,
+		GDrive:      &GDriveConfig{Path: "Backups/lur"},
+		Performance: &PerformanceConfig{PackSizeMiB: 64},
+	}
+	effGD := ResolvePerformance(cfg, gd)
+	if effGD.Compression != "max" || effGD.ReadConcurrency != 8 || effGD.PackSizeMiB != 64 || effGD.Connections != 8 {
+		t.Errorf("unexpected GDrive performance config: %+v", effGD)
+	}
+
+	local := TargetConfig{Type: TargetLocal, URI: "/tmp/repo"}
+	effLocal := ResolvePerformance(nil, local)
+	if effLocal.Compression != "auto" || effLocal.ReadConcurrency != 4 || effLocal.PackSizeMiB != 16 || effLocal.Connections != 0 {
+		t.Errorf("unexpected Local default performance config: %+v", effLocal)
+	}
+
+	cfgBad := DefaultConfig("/tmp/repo")
+	cfgBad.Performance.Compression = "turbo"
+	if err := cfgBad.Validate(); err == nil {
+		t.Fatal("expected error for invalid compression mode")
+	}
+	cfgBad.Performance = PerformanceConfig{PackSizeMiB: 256}
+	if err := cfgBad.Validate(); err == nil {
+		t.Fatal("expected error for out-of-range pack_size_mib")
+	}
+
+	excludes := DefaultExcludes("/home/tester", true)
+	for _, want := range []string{
+		"/home/tester/.config/*/Code Cache/**",
+		"/home/tester/.config/*/CachedData/**",
+		"/home/tester/.var/app/*/config/*/Cache/**",
+		"/home/tester/.mozilla/firefox/*/cache2/**",
+	} {
+		if !slices.Contains(excludes, want) {
+			t.Errorf("missing expected cache exclude %q", want)
+		}
+	}
+}

@@ -109,7 +109,7 @@ func saveTargetAndMaybeInit(
 
 	if f.InitRepo {
 		nt := config.NamedTarget{Name: name, Target: tc}
-		rt, err := target.ResolveRuntime(cmd.Context(), runner, cfg, nt, true)
+		rt, err := target.ResolveRuntimeForInit(cmd.Context(), runner, cfg, nt, true)
 		if err != nil {
 			return err
 		}

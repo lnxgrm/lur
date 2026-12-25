@@ -63,4 +63,10 @@ func TestWriteStagingAndParseManifest(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(stagingDir, ReposDirName, "antigravity.repo")); err != nil {
 		t.Errorf("expected staged antigravity.repo: %v", err)
 	}
+	if pInfo, err := os.Stat(filepath.Dir(stagingDir)); err != nil || pInfo.Mode().Perm() != 0o700 {
+		t.Errorf("expected 0700 staging parent dir, got %v err=%v", pInfo.Mode().Perm(), err)
+	}
+	if mInfo, err := os.Stat(filepath.Join(stagingDir, ManifestFile)); err != nil || mInfo.Mode().Perm() != 0o600 {
+		t.Errorf("expected 0600 staged manifest.yaml, got %v err=%v", mInfo.Mode().Perm(), err)
+	}
 }

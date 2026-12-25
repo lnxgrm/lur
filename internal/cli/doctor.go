@@ -162,6 +162,16 @@ func newDoctorCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 						fmt.Fprintf(out, "  [WARN] repository unreachable/locked: %v\n", err)
 					} else {
 						fmt.Fprintf(out, "  [OK]   repository reachable (%d lur snapshot(s))\n", len(snaps))
+						cInfo, cErr := eng.CryptoInfo(ctx)
+						if cErr != nil {
+							fmt.Fprintf(out, "  [WARN] encryption: could not verify (%v)\n", cErr)
+						} else if cInfo.EncryptionValid {
+							fmt.Fprintf(out, "  [OK]   encryption: verified (restic repo v%d, %s, %s KDF, %d key(s))\n",
+								cInfo.Version, cInfo.Cipher, cInfo.KDF, cInfo.KeyCount)
+						} else {
+							fmt.Fprintf(out, "  [WARN] encryption: legacy restic repo v%d (%s, %s KDF, %d key(s); consider migrating to v2)\n",
+								cInfo.Version, cInfo.Cipher, cInfo.KDF, cInfo.KeyCount)
+						}
 					}
 				}
 			}

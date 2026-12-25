@@ -40,8 +40,11 @@ func WriteStaging(stagingDir string, m *Manifest, artifacts StageArtifacts) erro
 	}
 
 	parent := filepath.Dir(stagingDir)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return fmt.Errorf("create staging parent dir: %w", err)
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		return fmt.Errorf("secure staging parent dir permissions: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp(parent, ".lur-manifest-tmp-*")
@@ -63,12 +66,12 @@ func WriteStaging(stagingDir string, m *Manifest, artifacts StageArtifacts) erro
 
 	if len(artifacts.RepoFiles) > 0 {
 		reposDir := filepath.Join(tmpDir, ReposDirName)
-		if err := os.MkdirAll(reposDir, 0o755); err != nil {
+		if err := os.MkdirAll(reposDir, 0o700); err != nil {
 			return fmt.Errorf("create staged repos dir: %w", err)
 		}
 		for _, rf := range artifacts.RepoFiles {
 			cleanName := filepath.Base(rf.Filename)
-			if err := os.WriteFile(filepath.Join(reposDir, cleanName), rf.Content, 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(reposDir, cleanName), rf.Content, 0o600); err != nil {
 				return fmt.Errorf("write staged repo %s: %w", cleanName, err)
 			}
 		}
@@ -78,7 +81,7 @@ func WriteStaging(stagingDir string, m *Manifest, artifacts StageArtifacts) erro
 	if err != nil {
 		return fmt.Errorf("marshal manifest: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(tmpDir, ManifestFile), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, ManifestFile), data, 0o600); err != nil {
 		return fmt.Errorf("write staged %s: %w", ManifestFile, err)
 	}
 

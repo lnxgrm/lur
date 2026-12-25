@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -58,11 +59,19 @@ func newInitCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 				return nil
 			}
 
-			creds, err := config.ResolveCredentials(cfg, opts.RepoURI, true)
+			creds, err := config.ResolveInitCredentials(cfg, opts.RepoURI, true)
 			if err != nil {
 				return err
 			}
-			eng := engine.NewResticEngine(runner, creds.Env)
+			perf := config.ResolvePerformance(cfg, config.TargetConfig{Type: config.TargetLocal})
+			var extraOpts []string
+			if perf.Compression != "" {
+				extraOpts = append(extraOpts, "--compression", perf.Compression)
+			}
+			if perf.PackSizeMiB > 0 {
+				extraOpts = append(extraOpts, "--pack-size", strconv.Itoa(perf.PackSizeMiB))
+			}
+			eng := engine.NewResticEngineWithOptions(runner, creds.Env, extraOpts)
 			if _, err := eng.CheckBinary(cmd.Context()); err != nil {
 				return err
 			}

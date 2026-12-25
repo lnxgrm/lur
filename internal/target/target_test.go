@@ -89,6 +89,14 @@ func TestResolveSMBRuntime(t *testing.T) {
 	if !slices.Contains(rt.Env, "RCLONE_CONFIG_LURSMB_TYPE=smb") {
 		t.Errorf("expected RCLONE_CONFIG_LURSMB_TYPE=smb, got %v", rt.Env)
 	}
+	if rt.ReadConcurrency != 4 {
+		t.Errorf("expected ReadConcurrency=4, got %d", rt.ReadConcurrency)
+	}
+	for _, wantOpt := range []string{"rclone.connections=12", "--compression", "auto", "--pack-size", "32"} {
+		if !slices.Contains(rt.ExtraResticOptions, wantOpt) {
+			t.Errorf("missing SMB performance option %q in %v", wantOpt, rt.ExtraResticOptions)
+		}
+	}
 }
 
 func TestResolveGDriveRuntimeAndStrictPerms(t *testing.T) {
@@ -134,7 +142,13 @@ func TestResolveGDriveRuntimeAndStrictPerms(t *testing.T) {
 	if !slices.Contains(rt.Env, "RCLONE_CONFIG="+rcloneConf) {
 		t.Errorf("expected RCLONE_CONFIG env, got %v", rt.Env)
 	}
-	if !slices.Equal(rt.ExtraResticOptions, []string{"-o", "rclone.args=serve restic --stdio --tpslimit=8"}) {
-		t.Errorf("unexpected ExtraResticOptions: %v", rt.ExtraResticOptions)
+	wantOpts := []string{
+		"-o", "rclone.args=serve restic --stdio --tpslimit=8 --drive-chunk-size=64M --fast-list",
+		"-o", "rclone.connections=8",
+		"--compression", "max",
+		"--pack-size", "32",
+	}
+	if !slices.Equal(rt.ExtraResticOptions, wantOpts) {
+		t.Errorf("unexpected ExtraResticOptions:\n got: %v\nwant: %v", rt.ExtraResticOptions, wantOpts)
 	}
 }

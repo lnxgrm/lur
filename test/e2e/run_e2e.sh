@@ -65,7 +65,9 @@ echo "[OK] Rejected unsafe 0644 password_file"
 
 # 2. Legacy single-target init, doctor, backup, list, inspect
 HOME="${OLD_HOME}" lur init --config "${CFG_PATH}" --repo "${REPO_DIR}" --password-file "${PW_FILE}"
-HOME="${OLD_HOME}" lur doctor --config "${CFG_PATH}"
+DOCTOR_OUT="$(HOME="${OLD_HOME}" lur doctor --config "${CFG_PATH}")"
+echo "${DOCTOR_OUT}"
+echo "${DOCTOR_OUT}" | grep -q "encryption: verified (restic repo v2"
 HOME="${OLD_HOME}" lur backup --config "${CFG_PATH}"
 LIST_OUT="$(HOME="${OLD_HOME}" lur list --config "${CFG_PATH}")"
 echo "${LIST_OUT}"
@@ -73,6 +75,7 @@ echo "${LIST_OUT}" | grep -q "SIZE"
 echo "${LIST_OUT}" | grep -q "FILES"
 INSPECT_OUT="$(HOME="${OLD_HOME}" lur inspect latest --config "${CFG_PATH}" --depth 1 --largest-files 5 --repo-stats --all)"
 echo "${INSPECT_OUT}" | grep -q "Home:     ${OLD_HOME}"
+echo "${INSPECT_OUT}" | grep -q "Crypto:   restic repo v2"
 echo "${INSPECT_OUT}" | grep -q "Storage Breakdown"
 echo "${INSPECT_OUT}" | grep -q "Repository Storage (raw-data):"
 echo "${INSPECT_OUT}" | grep -q "Largest Files"
@@ -96,6 +99,7 @@ grep -q "export EDITOR=vim" "${NEW_HOME}/.bashrc"
 BACKUP_BASHRC="$(find "${NEW_HOME}/.lur-backup" -name ".bashrc" | head -n 1)"
 test -n "${BACKUP_BASHRC}"
 grep -q "FRESH_DEFAULT_BASHRC" "${BACKUP_BASHRC}"
+test "$(stat -c '%a' "${NEW_HOME}/.lur-backup")" = "700"
 for excluded in \
   "${NEW_HOME}/.cache/big-junk.bin" \
   "${NEW_HOME}/my-cache-dir/skipme.bin" \

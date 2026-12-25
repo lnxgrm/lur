@@ -83,6 +83,37 @@ func TestResolveCredentialsPrecedenceAndInteractive(t *testing.T) {
 	if !slices.Contains(creds.Env, "RESTIC_PASSWORD=typed-pass") {
 		t.Errorf("expected RESTIC_PASSWORD in subprocess env")
 	}
+
+	// Init interactive prompt enforces MinNewPasswordLength and confirmation
+	if _, err := resolveCredentialsWithOptions(cfgNoPw, "", true, true, &out, func(_ io.Writer, _ string) (string, error) {
+		return "short", nil
+	}); err == nil || !strings.Contains(err.Error(), "at least 12 characters") {
+		t.Fatalf("expected min length error for short init password, got %v", err)
+	}
+
+	answers := []string{"strong-passphrase-123", "mismatch-passphrase-123"}
+	idx := 0
+	if _, err := resolveCredentialsWithOptions(cfgNoPw, "", true, true, &out, func(_ io.Writer, _ string) (string, error) {
+		v := answers[idx]
+		idx++
+		return v, nil
+	}); err == nil || !strings.Contains(err.Error(), "do not match") {
+		t.Fatalf("expected mismatch error on init confirmation, got %v", err)
+	}
+
+	answers = []string{"strong-passphrase-123", "strong-passphrase-123"}
+	idx = 0
+	initCreds, err := resolveCredentialsWithOptions(cfgNoPw, "", true, true, &out, func(_ io.Writer, _ string) (string, error) {
+		v := answers[idx]
+		idx++
+		return v, nil
+	})
+	if err != nil {
+		t.Fatalf("expected strong matching init password to succeed, got %v", err)
+	}
+	if !slices.Contains(initCreds.Env, "RESTIC_PASSWORD=strong-passphrase-123") {
+		t.Errorf("expected confirmed RESTIC_PASSWORD in init creds")
+	}
 }
 
 func TestResolveSMBPasswordPrecedenceAndPermissions(t *testing.T) {

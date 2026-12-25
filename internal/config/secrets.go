@@ -12,6 +12,10 @@ import (
 	"golang.org/x/term"
 )
 
+// MinNewPasswordLength enforces minimum passphrase length for newly created repositories
+// when entered interactively.
+const MinNewPasswordLength = 12
+
 // ResolvedCredentials holds repository URI and subprocess env vars for Restic.
 type ResolvedCredentials struct {
 	Repository string
@@ -37,9 +41,25 @@ func ResolveCredentials(cfg *Config, repoOverride string, interactive bool) (Res
 	return resolveCredentialsWithPrompter(cfg, repoOverride, interactive, os.Stderr, defaultPromptPassword)
 }
 
+// ResolveInitCredentials resolves credentials for repository initialization, enforcing
+// MinNewPasswordLength and confirmation when entered interactively.
+func ResolveInitCredentials(cfg *Config, repoOverride string, interactive bool) (ResolvedCredentials, error) {
+	return resolveCredentialsWithOptions(cfg, repoOverride, interactive, true, os.Stderr, defaultPromptCustomPassword)
+}
+
 // ResolveTargetCredentials resolves Restic credentials for a specific TargetConfig,
 // falling back to global cfg.Repository settings when target-level credential fields are empty.
 func ResolveTargetCredentials(cfg *Config, target TargetConfig, repoOverride string, interactive bool) (ResolvedCredentials, error) {
+	return resolveTargetCredentials(cfg, target, repoOverride, interactive, false)
+}
+
+// ResolveTargetInitCredentials resolves credentials for target initialization, enforcing
+// MinNewPasswordLength and confirmation when entered interactively.
+func ResolveTargetInitCredentials(cfg *Config, target TargetConfig, repoOverride string, interactive bool) (ResolvedCredentials, error) {
+	return resolveTargetCredentials(cfg, target, repoOverride, interactive, true)
+}
+
+func resolveTargetCredentials(cfg *Config, target TargetConfig, repoOverride string, interactive, requireStrongConfirm bool) (ResolvedCredentials, error) {
 	merged := &Config{
 		Repository: RepositoryConfig{
 			URI:             target.URI,
@@ -61,6 +81,9 @@ func ResolveTargetCredentials(cfg *Config, target TargetConfig, repoOverride str
 		if merged.Repository.EnvFile == "" {
 			merged.Repository.EnvFile = cfg.Repository.EnvFile
 		}
+	}
+	if requireStrongConfirm {
+		return resolveCredentialsWithOptions(merged, repoOverride, interactive, true, os.Stderr, defaultPromptCustomPassword)
 	}
 	return resolveCredentialsWithPrompter(merged, repoOverride, interactive, os.Stderr, defaultPromptPassword)
 }
@@ -149,6 +172,19 @@ func resolveCredentialsWithPrompter(
 	promptOut io.Writer,
 	prompter passwordPrompter,
 ) (ResolvedCredentials, error) {
+	return resolveCredentialsWithOptions(cfg, repoOverride, interactive, false, promptOut, func(w io.Writer, _ string) (string, error) {
+		return prompter(w)
+	})
+}
+
+func resolveCredentialsWithOptions(
+	cfg *Config,
+	repoOverride string,
+	interactive bool,
+	requireStrongConfirm bool,
+	promptOut io.Writer,
+	prompter customPasswordPrompter,
+) (ResolvedCredentials, error) {
 	var res ResolvedCredentials
 
 	if cfg != nil && cfg.Repository.EnvFile != "" {
@@ -218,12 +254,28 @@ func resolveCredentialsWithPrompter(
 
 	// 4. Interactive TTY prompt fallback
 	if interactive {
-		pw, err := prompter(promptOut)
+		prompt := "Enter repository password: "
+		if requireStrongConfirm {
+			prompt = fmt.Sprintf("Enter new repository password (min %d chars): ", MinNewPasswordLength)
+		}
+		pw, err := prompter(promptOut, prompt)
 		if err != nil {
 			return res, err
 		}
 		if pw == "" {
 			return res, errors.New("empty repository password provided")
+		}
+		if requireStrongConfirm {
+			if len([]rune(pw)) < MinNewPasswordLength {
+				return res, fmt.Errorf("repository password must be at least %d characters long", MinNewPasswordLength)
+			}
+			confirm, err := prompter(promptOut, "Confirm repository password: ")
+			if err != nil {
+				return res, err
+			}
+			if confirm != pw {
+				return res, errors.New("repository passwords do not match")
+			}
 		}
 		res.Env = append(res.Env, "RESTIC_PASSWORD="+pw)
 		res.Source = "interactive_prompt"

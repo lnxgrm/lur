@@ -209,7 +209,17 @@ update:
   auto: false
   on_calendar: weekly
   randomized_delay: 1h
+
+# Optional global (or per-target) Restic/Rclone tuning overrides:
+# performance:
+#   compression: auto       # auto | fastest | better | max | off (default: max for gdrive, auto otherwise)
+#   read_concurrency: 4     # concurrent file reads during backup
+#   pack_size_mib: 32       # target pack size in MiB (default: 32 remote, 16 local)
+#   connections: 12         # concurrent rclone connections (default: 12 smb, 8 gdrive/rclone)
 ```
+
+> [!TIP]
+> Run `lur doctor` at any time to verify repository connectivity as well as active client-side encryption (`restic repo v2`, `AES-256-CTR + Poly1305-AES`, `scrypt` KDF, and active key count).
 
 ---
 

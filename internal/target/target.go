@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/lnxgrm/lur/internal/config"
@@ -18,6 +19,7 @@ type Runtime struct {
 	RepositoryURI      string
 	Env                []string
 	ExtraResticOptions []string
+	ReadConcurrency    int
 	NeedsRclone        bool
 	RcloneConfigPath   string
 }
@@ -76,14 +78,38 @@ func ResolveRuntime(
 	nt config.NamedTarget,
 	interactive bool,
 ) (Runtime, error) {
+	return resolveRuntime(ctx, runner, cfg, nt, interactive, false)
+}
+
+// ResolveRuntimeForInit resolves runtime for initialization, enforcing strong interactive password rules.
+func ResolveRuntimeForInit(
+	ctx context.Context,
+	runner execx.Runner,
+	cfg *config.Config,
+	nt config.NamedTarget,
+	interactive bool,
+) (Runtime, error) {
+	return resolveRuntime(ctx, runner, cfg, nt, interactive, true)
+}
+
+func resolveRuntime(
+	ctx context.Context,
+	runner execx.Runner,
+	cfg *config.Config,
+	nt config.NamedTarget,
+	interactive bool,
+	forInit bool,
+) (Runtime, error) {
 	t := nt.Target
 	if t.Type == "" {
 		t.Type = config.TargetLocal
 	}
+	perf := config.ResolvePerformance(cfg, t)
 	rt := Runtime{
-		TargetName: nt.Name,
-		TargetType: t.Type,
-		Profile:    t.EffectiveProfile(),
+		TargetName:      nt.Name,
+		TargetType:      t.Type,
+		Profile:         t.EffectiveProfile(),
+		ReadConcurrency: perf.ReadConcurrency,
 	}
 
 	var repoURI string
@@ -92,6 +118,9 @@ func ResolveRuntime(
 	switch t.Type {
 	case config.TargetLocal:
 		repoURI = t.URI
+		if perf.Connections > 0 {
+			rt.ExtraResticOptions = append(rt.ExtraResticOptions, "-o", "local.connections="+strconv.Itoa(perf.Connections))
+		}
 	case config.TargetSMB:
 		if _, err := runner.LookPath("rclone"); err != nil {
 			return rt, fmt.Errorf("rclone binary required for SMB target %q (install on Fedora via: sudo dnf5 install -y rclone): %w", nt.Name, err)
@@ -103,6 +132,9 @@ func ResolveRuntime(
 		}
 		repoURI = uri
 		extraEnv = append(extraEnv, smbEnv...)
+		if perf.Connections > 0 {
+			rt.ExtraResticOptions = append(rt.ExtraResticOptions, "-o", "rclone.connections="+strconv.Itoa(perf.Connections))
+		}
 	case config.TargetGDrive:
 		if _, err := runner.LookPath("rclone"); err != nil {
 			return rt, fmt.Errorf("rclone binary required for Google Drive target %q (install on Fedora via: sudo dnf5 install -y rclone): %w", nt.Name, err)
@@ -116,6 +148,9 @@ func ResolveRuntime(
 		rt.RcloneConfigPath = confPath
 		extraEnv = append(extraEnv, gdEnv...)
 		rt.ExtraResticOptions = append(rt.ExtraResticOptions, gdOpts...)
+		if perf.Connections > 0 {
+			rt.ExtraResticOptions = append(rt.ExtraResticOptions, "-o", "rclone.connections="+strconv.Itoa(perf.Connections))
+		}
 	case config.TargetRclone:
 		if _, err := runner.LookPath("rclone"); err != nil {
 			return rt, fmt.Errorf("rclone binary required for rclone target %q (install on Fedora via: sudo dnf5 install -y rclone): %w", nt.Name, err)
@@ -129,11 +164,27 @@ func ResolveRuntime(
 		rt.RcloneConfigPath = confPath
 		extraEnv = append(extraEnv, rcEnv...)
 		rt.ExtraResticOptions = append(rt.ExtraResticOptions, rcOpts...)
+		if perf.Connections > 0 {
+			rt.ExtraResticOptions = append(rt.ExtraResticOptions, "-o", "rclone.connections="+strconv.Itoa(perf.Connections))
+		}
 	default:
 		return rt, fmt.Errorf("unsupported target type %q", t.Type)
 	}
 
-	creds, err := config.ResolveTargetCredentials(cfg, t, repoURI, interactive)
+	if perf.Compression != "" {
+		rt.ExtraResticOptions = append(rt.ExtraResticOptions, "--compression", perf.Compression)
+	}
+	if perf.PackSizeMiB > 0 {
+		rt.ExtraResticOptions = append(rt.ExtraResticOptions, "--pack-size", strconv.Itoa(perf.PackSizeMiB))
+	}
+
+	var creds config.ResolvedCredentials
+	var err error
+	if forInit {
+		creds, err = config.ResolveTargetInitCredentials(cfg, t, repoURI, interactive)
+	} else {
+		creds, err = config.ResolveTargetCredentials(cfg, t, repoURI, interactive)
+	}
 	if err != nil {
 		return rt, err
 	}

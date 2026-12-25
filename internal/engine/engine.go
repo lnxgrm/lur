@@ -55,6 +55,7 @@ type BackupOpts struct {
 	ExcludeIfPresent string
 	Tags             []string
 	DryRun           bool
+	ReadConcurrency  int
 	OnProgress       func(progress.Event)
 }
 
@@ -96,10 +97,22 @@ type ForgetResult struct {
 	RawOutput        string
 }
 
+// RepoCryptoInfo captures repository format and encryption metadata from restic.
+type RepoCryptoInfo struct {
+	Version         int    `json:"version"`
+	ID              string `json:"id"`
+	ChunkerPoly     string `json:"chunker_polynomial,omitempty"`
+	Cipher          string
+	KDF             string
+	KeyCount        int
+	EncryptionValid bool
+}
+
 // BackupEngine abstracts the underlying deduplicating backup tool.
 type BackupEngine interface {
 	CheckBinary(ctx context.Context) (string, error)
 	Init(ctx context.Context) (bool, error)
+	CryptoInfo(ctx context.Context) (RepoCryptoInfo, error)
 	Backup(ctx context.Context, opts BackupOpts) (BackupSummary, error)
 	Snapshots(ctx context.Context) ([]Snapshot, error)
 	DumpFile(ctx context.Context, snapshotID, absPath string) ([]byte, error)

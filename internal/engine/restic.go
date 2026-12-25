@@ -246,6 +246,9 @@ func (r *ResticEngine) Backup(ctx context.Context, opts BackupOpts) (BackupSumma
 	if opts.DryRun {
 		args = append(args, "--dry-run")
 	}
+	if opts.ReadConcurrency > 0 {
+		args = append(args, "--read-concurrency", strconv.Itoa(opts.ReadConcurrency))
+	}
 
 	if len(opts.ExcludePatterns) > 0 {
 		tmpFile, err := os.CreateTemp("", "lur-excludes-*.txt")
@@ -462,6 +465,41 @@ func (r *ResticEngine) Stats(ctx context.Context, snapshotID, mode string) (Repo
 		return RepoStats{}, fmt.Errorf("parse restic stats JSON: %w", err)
 	}
 	return stats, nil
+}
+
+// CryptoInfo verifies repository config format version and active encryption keys.
+func (r *ResticEngine) CryptoInfo(ctx context.Context) (RepoCryptoInfo, error) {
+	catRes, err := r.runner.Run(ctx, execx.CmdSpec{
+		Name: "restic",
+		Args: r.withExtraOpts("cat", "config"),
+		Env:  r.env,
+	})
+	if err != nil {
+		return RepoCryptoInfo{}, fmt.Errorf("restic cat config failed: %w", err)
+	}
+
+	var info RepoCryptoInfo
+	if err := json.Unmarshal([]byte(strings.TrimSpace(catRes.Stdout)), &info); err != nil {
+		return RepoCryptoInfo{}, fmt.Errorf("parse restic config JSON: %w", err)
+	}
+	info.Cipher = "AES-256-CTR + Poly1305-AES"
+	info.KDF = "scrypt"
+
+	keyRes, err := r.runner.Run(ctx, execx.CmdSpec{
+		Name: "restic",
+		Args: r.withExtraOpts("key", "list", "--json"),
+		Env:  r.env,
+	})
+	if err != nil {
+		return info, fmt.Errorf("restic key list failed: %w", err)
+	}
+	var keys []json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(keyRes.Stdout)), &keys); err != nil {
+		return info, fmt.Errorf("parse restic key list JSON: %w", err)
+	}
+	info.KeyCount = len(keys)
+	info.EncryptionValid = info.Version >= 2 && info.KeyCount >= 1
+	return info, nil
 }
 
 // Restore extracts snapshot contents to opts.TargetDir.

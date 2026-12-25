@@ -101,6 +101,12 @@ func TestApplyStagedHomeDifferentUserAndConflictStrategies(t *testing.T) {
 	if err != nil || string(bakBashrc) != "FRESH_DEFAULT" {
 		t.Errorf("expected backed-up fresh .bashrc, got %q err=%v", string(bakBashrc), err)
 	}
+	if rootInfo, err := os.Stat(filepath.Join(targetHome, ".lur-backup")); err != nil || rootInfo.Mode().Perm() != 0o700 {
+		t.Errorf("expected 0700 .lur-backup dir, got %v err=%v", rootInfo.Mode().Perm(), err)
+	}
+	if tsInfo, err := os.Stat(filepath.Join(targetHome, ".lur-backup", "20261220-170000")); err != nil || tsInfo.Mode().Perm() != 0o700 {
+		t.Errorf("expected 0700 .lur-backup/<ts> dir, got %v err=%v", tsInfo.Mode().Perm(), err)
+	}
 	if _, err := os.Stat(filepath.Join(targetHome, ".local", "share", "lur", "manifest", "manifest.yaml")); !os.IsNotExist(err) {
 		t.Errorf("manifest staging dir should not be copied into target home")
 	}

@@ -116,6 +116,7 @@ func TestResticRealIntegration(t *testing.T) {
 		Paths:           []string{srcDir},
 		ExcludePatterns: []string{filepath.Join(srcDir, ".cache/**")},
 		Tags:            []string{"lur", "lur:schema=1", "lur:home=" + srcDir},
+		ReadConcurrency: 4,
 	})
 	if err != nil {
 		t.Fatalf("Backup failed: %v", err)
@@ -157,6 +158,14 @@ func TestResticRealIntegration(t *testing.T) {
 	repoStats, err := eng.Stats(ctx, "", "raw-data")
 	if err != nil || repoStats.SnapshotsCount < 1 || repoStats.TotalSize == 0 {
 		t.Fatalf("repo Stats failed: stats=%+v err=%v", repoStats, err)
+	}
+
+	cryptoInfo, err := eng.CryptoInfo(ctx)
+	if err != nil {
+		t.Fatalf("CryptoInfo failed: %v", err)
+	}
+	if !cryptoInfo.EncryptionValid || cryptoInfo.Version < 2 || cryptoInfo.KeyCount < 1 || cryptoInfo.ID == "" {
+		t.Errorf("unexpected RepoCryptoInfo: %+v", cryptoInfo)
 	}
 
 	dumped, err := eng.DumpFile(ctx, snaps[0].ID, filepath.Join(srcDir, "sub", "hello.txt"))

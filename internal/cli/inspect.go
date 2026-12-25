@@ -86,6 +86,14 @@ func newInspectCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 				return err
 			}
 			m, _, _, srcHome, err := restore.LoadSnapshotManifest(cmd.Context(), eng, snap)
+			var cryptoInfo engine.RepoCryptoInfo
+			var hasCrypto bool
+			if err == nil {
+				if ci, cErr := eng.CryptoInfo(cmd.Context()); cErr == nil {
+					cryptoInfo = ci
+					hasCrypto = true
+				}
+			}
 			stopMeta()
 			if err != nil {
 				return err
@@ -118,7 +126,7 @@ func newInspectCmd(runner execx.Runner, opts *rootOptions) *cobra.Command {
 			}
 
 			out := cmd.OutOrStdout()
-			printInspectHeader(out, snap, m, srcHome, cleanSubPath, usage, ioOpts.RepoStats, snapStats, repoStats)
+			printInspectHeader(out, snap, m, srcHome, cleanSubPath, usage, hasCrypto, cryptoInfo, ioOpts.RepoStats, snapStats, repoStats)
 			printUsageBreakdown(out, usage, ioOpts.LargestFiles)
 			printManifestSections(out, m, ioOpts)
 			return nil
@@ -148,6 +156,8 @@ func printInspectHeader(
 	srcHome string,
 	cleanSubPath string,
 	usage inspect.UsageReport,
+	hasCrypto bool,
+	cryptoInfo engine.RepoCryptoInfo,
 	withRepoStats bool,
 	snapStats engine.RepoStats,
 	repoStats engine.RepoStats,
@@ -167,6 +177,10 @@ func printInspectHeader(
 	fmt.Fprintf(out, "Home:     %s\n", srcHome)
 	fmt.Fprintf(out, "OS:       %s %s (%s)\n", m.OS.ID, m.OS.VersionID, m.OS.PrettyName)
 	fmt.Fprintf(out, "Desktop:  %s\n", emptyFallback(m.DesktopEnv, "none"))
+	if hasCrypto {
+		fmt.Fprintf(out, "Crypto:   restic repo v%d (%s, %s KDF, %d key(s))\n",
+			cryptoInfo.Version, cryptoInfo.Cipher, cryptoInfo.KDF, cryptoInfo.KeyCount)
+	}
 
 	if cleanSubPath != "" && snap.Summary != nil {
 		added := ""

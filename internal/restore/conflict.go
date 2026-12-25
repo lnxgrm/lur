@@ -39,7 +39,8 @@ func ApplyStagedHomeWithProgress(
 		return stats, fmt.Errorf("staged source home %s not found: %w", srcRoot, err)
 	}
 
-	backupBase := filepath.Join(targetHome, ".lur-backup", now.Format("20060102-150405"))
+	backupRoot := filepath.Join(targetHome, ".lur-backup")
+	backupBase := filepath.Join(backupRoot, now.Format("20060102-150405"))
 	manifestPrefix := filepath.ToSlash(manifest.StagingSubdir)
 
 	totalItems := 0
@@ -52,6 +53,29 @@ func ApplyStagedHomeWithProgress(
 			processedItems++
 			onProgress(processedItems, totalItems, relSlash)
 		}
+	}
+
+	createdDirs := make(map[string]struct{})
+	ensureDir := func(dir string, perm fs.FileMode) error {
+		if _, ok := createdDirs[dir]; ok {
+			return nil
+		}
+		if err := os.MkdirAll(dir, perm); err != nil {
+			return err
+		}
+		createdDirs[dir] = struct{}{}
+		return nil
+	}
+	ensurePrivateDir := func(dir string) error {
+		if _, ok := createdDirs[dir]; ok {
+			return nil
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		_ = os.Chmod(dir, 0o700)
+		createdDirs[dir] = struct{}{}
+		return nil
 	}
 
 	err := filepath.WalkDir(srcRoot, func(srcPath string, d fs.DirEntry, walkErr error) error {
@@ -80,12 +104,9 @@ func ApplyStagedHomeWithProgress(
 		}
 
 		dstPath := filepath.Join(targetHome, rel)
-		info, err := os.Lstat(srcPath)
-		if err != nil {
-			return err
-		}
+		typ := d.Type()
 
-		if info.Mode()&os.ModeSymlink != 0 {
+		if typ&os.ModeSymlink != 0 {
 			linkTarget, err := os.Readlink(srcPath)
 			if err != nil {
 				return err
@@ -94,7 +115,7 @@ func ApplyStagedHomeWithProgress(
 			if strings.HasPrefix(linkTarget, sourceHome+"/") {
 				linkTarget = filepath.Join(targetHome, strings.TrimPrefix(linkTarget, sourceHome+"/"))
 			}
-			handled, err := handleExistingConflict(dstPath, rel, backupBase, strategy, &stats)
+			handled, err := handleExistingConflict(dstPath, rel, backupRoot, backupBase, strategy, &stats, ensurePrivateDir)
 			if err != nil {
 				return err
 			}
@@ -102,7 +123,7 @@ func ApplyStagedHomeWithProgress(
 				reportItem(relSlash)
 				return nil
 			}
-			if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			if err := ensureDir(filepath.Dir(dstPath), 0o755); err != nil {
 				return err
 			}
 			if err := os.Symlink(linkTarget, dstPath); err != nil {
@@ -113,11 +134,15 @@ func ApplyStagedHomeWithProgress(
 			return nil
 		}
 
-		if info.IsDir() {
-			return os.MkdirAll(dstPath, info.Mode().Perm())
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if typ.IsDir() {
+			return ensureDir(dstPath, info.Mode().Perm())
 		}
 
-		handled, err := handleExistingConflict(dstPath, rel, backupBase, strategy, &stats)
+		handled, err := handleExistingConflict(dstPath, rel, backupRoot, backupBase, strategy, &stats, ensurePrivateDir)
 		if err != nil {
 			return err
 		}
@@ -125,7 +150,7 @@ func ApplyStagedHomeWithProgress(
 			reportItem(relSlash)
 			return nil
 		}
-		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		if err := ensureDir(filepath.Dir(dstPath), 0o755); err != nil {
 			return err
 		}
 		if err := moveOrCopyFile(srcPath, dstPath, info.Mode().Perm()); err != nil {
@@ -157,11 +182,7 @@ func countStagedItems(srcRoot, manifestPrefix string) int {
 			}
 			return nil
 		}
-		info, err := os.Lstat(srcPath)
-		if err != nil {
-			return nil
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if d.Type()&os.ModeSymlink != 0 || !d.IsDir() {
 			total++
 		}
 		return nil
@@ -176,7 +197,11 @@ const (
 	conflictActionSkip
 )
 
-func handleExistingConflict(dstPath, rel, backupBase, strategy string, stats *ApplyStats) (conflictAction, error) {
+func handleExistingConflict(
+	dstPath, rel, backupRoot, backupBase, strategy string,
+	stats *ApplyStats,
+	ensurePrivateDir func(string) error,
+) (conflictAction, error) {
 	_, err := os.Lstat(dstPath)
 	if os.IsNotExist(err) {
 		return conflictActionProceed, nil
@@ -195,8 +220,14 @@ func handleExistingConflict(dstPath, rel, backupBase, strategy string, stats *Ap
 		}
 		return conflictActionProceed, nil
 	case config.ConflictBackup, "":
+		if err := ensurePrivateDir(backupRoot); err != nil {
+			return conflictActionProceed, fmt.Errorf("create backup root %s: %w", backupRoot, err)
+		}
+		if err := ensurePrivateDir(backupBase); err != nil {
+			return conflictActionProceed, fmt.Errorf("create backup dir %s: %w", backupBase, err)
+		}
 		bakPath := filepath.Join(backupBase, rel)
-		if err := os.MkdirAll(filepath.Dir(bakPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(bakPath), 0o700); err != nil {
 			return conflictActionProceed, fmt.Errorf("create backup dir for %s: %w", bakPath, err)
 		}
 		if err := moveOrCopyPath(dstPath, bakPath); err != nil {
@@ -239,7 +270,7 @@ func moveOrCopyPath(src, dst string) error {
 
 func moveOrCopyFile(src, dst string, mode fs.FileMode) error {
 	if err := os.Rename(src, dst); err == nil {
-		return os.Chmod(dst, mode)
+		return nil
 	}
 	in, err := os.Open(src)
 	if err != nil {

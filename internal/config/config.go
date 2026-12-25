@@ -72,22 +72,32 @@ type Config struct {
 	Restore       RestoreConfig           `yaml:"restore"`
 	Schedule      ScheduleConfig          `yaml:"schedule"`
 	Update        UpdateConfig            `yaml:"update,omitempty"`
+	Performance   PerformanceConfig       `yaml:"performance,omitempty"`
+}
+
+// PerformanceConfig tunes Restic/Rclone compression, concurrency, pack size, and connections.
+type PerformanceConfig struct {
+	Compression     string `yaml:"compression,omitempty"`
+	ReadConcurrency int    `yaml:"read_concurrency,omitempty"`
+	PackSizeMiB     int    `yaml:"pack_size_mib,omitempty"`
+	Connections     int    `yaml:"connections,omitempty"`
 }
 
 // TargetConfig describes a named backup destination and its data profile.
 type TargetConfig struct {
-	Type            string        `yaml:"type"`
-	Profile         string        `yaml:"profile,omitempty"`
-	Enabled         *bool         `yaml:"enabled,omitempty"`
-	URI             string        `yaml:"uri,omitempty"`
-	SMB             *SMBConfig    `yaml:"smb,omitempty"`
-	GDrive          *GDriveConfig `yaml:"gdrive,omitempty"`
-	Rclone          *RcloneConfig `yaml:"rclone,omitempty"`
-	PasswordCommand string        `yaml:"password_command,omitempty"`
-	PasswordFile    string        `yaml:"password_file,omitempty"`
-	EnvFile         string        `yaml:"env_file,omitempty"`
-	Include         []string      `yaml:"include,omitempty"`
-	Exclude         []string      `yaml:"exclude,omitempty"`
+	Type            string             `yaml:"type"`
+	Profile         string             `yaml:"profile,omitempty"`
+	Enabled         *bool              `yaml:"enabled,omitempty"`
+	URI             string             `yaml:"uri,omitempty"`
+	SMB             *SMBConfig         `yaml:"smb,omitempty"`
+	GDrive          *GDriveConfig      `yaml:"gdrive,omitempty"`
+	Rclone          *RcloneConfig      `yaml:"rclone,omitempty"`
+	PasswordCommand string             `yaml:"password_command,omitempty"`
+	PasswordFile    string             `yaml:"password_file,omitempty"`
+	EnvFile         string             `yaml:"env_file,omitempty"`
+	Include         []string           `yaml:"include,omitempty"`
+	Exclude         []string           `yaml:"exclude,omitempty"`
+	Performance     *PerformanceConfig `yaml:"performance,omitempty"`
 }
 
 // IsEnabled returns true if the target is enabled (nil defaults to true).
@@ -346,6 +356,9 @@ func (c *Config) Validate() error {
 	if c.Retention.KeepDaily < 0 || c.Retention.KeepWeekly < 0 || c.Retention.KeepMonthly < 0 {
 		return errors.New("retention keep_* values must be non-negative")
 	}
+	if err := validatePerformanceConfig("performance", c.Performance); err != nil {
+		return err
+	}
 
 	for name, t := range c.Targets {
 		if err := ValidateTargetName(name); err != nil {
@@ -400,7 +413,80 @@ func validateTarget(name string, t TargetConfig) error {
 	if t.Profile == ProfileCustom && len(t.Include) == 0 {
 		return fmt.Errorf("target %q with profile=custom requires at least one path in include", name)
 	}
+	if t.Performance != nil {
+		if err := validatePerformanceConfig(fmt.Sprintf("targets.%s.performance", name), *t.Performance); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validatePerformanceConfig(scope string, p PerformanceConfig) error {
+	switch strings.ToLower(strings.TrimSpace(p.Compression)) {
+	case "", "auto", "fastest", "better", "max", "off":
+	default:
+		return fmt.Errorf("%s.compression %q invalid (expected auto, fastest, better, max, or off)", scope, p.Compression)
+	}
+	if p.ReadConcurrency < 0 {
+		return fmt.Errorf("%s.read_concurrency must be >= 0", scope)
+	}
+	if p.Connections < 0 {
+		return fmt.Errorf("%s.connections must be >= 0", scope)
+	}
+	if p.PackSizeMiB != 0 && (p.PackSizeMiB < 4 || p.PackSizeMiB > 128) {
+		return fmt.Errorf("%s.pack_size_mib must be between 4 and 128 (or 0 for default)", scope)
+	}
+	return nil
+}
+
+// ResolvePerformance resolves effective performance settings with precedence:
+// target.Performance -> cfg.Performance -> target-type defaults.
+func ResolvePerformance(cfg *Config, target TargetConfig) PerformanceConfig {
+	typ := target.Type
+	if typ == "" {
+		typ = TargetLocal
+	}
+
+	eff := PerformanceConfig{
+		Compression:     "auto",
+		ReadConcurrency: 4,
+		PackSizeMiB:     16,
+		Connections:     0,
+	}
+	switch typ {
+	case TargetSMB:
+		eff.PackSizeMiB = 32
+		eff.Connections = 12
+	case TargetGDrive:
+		eff.Compression = "max"
+		eff.PackSizeMiB = 32
+		eff.Connections = 8
+	case TargetRclone:
+		eff.PackSizeMiB = 32
+		eff.Connections = 8
+	}
+
+	apply := func(o PerformanceConfig) {
+		if c := strings.ToLower(strings.TrimSpace(o.Compression)); c != "" {
+			eff.Compression = c
+		}
+		if o.ReadConcurrency > 0 {
+			eff.ReadConcurrency = o.ReadConcurrency
+		}
+		if o.PackSizeMiB > 0 {
+			eff.PackSizeMiB = o.PackSizeMiB
+		}
+		if o.Connections > 0 {
+			eff.Connections = o.Connections
+		}
+	}
+	if cfg != nil {
+		apply(cfg.Performance)
+	}
+	if target.Performance != nil {
+		apply(*target.Performance)
+	}
+	return eff
 }
 
 // EffectiveTargets returns sorted normalized targets, synthesizing a "default" target
@@ -515,9 +601,35 @@ func DefaultExcludes(homeDir string, includeDevArtifacts bool) []string {
 		".local/share/gnome-boxes/**",
 		".local/share/Steam/steamapps/**",
 		".var/app/*/cache/**",
+		".var/app/*/config/*/Cache/**",
+		".var/app/*/config/*/Code Cache/**",
+		".var/app/*/config/*/GPUCache/**",
+		".var/app/*/config/*/CachedData/**",
+		".var/app/*/config/*/Service Worker/**",
+		".var/app/*/config/*/Crashpad/**",
 		".mozilla/firefox/*/storage/default/**",
+		".mozilla/firefox/*/cache2/**",
+		".config/*/Cache/**",
+		".config/*/Code Cache/**",
+		".config/*/GPUCache/**",
+		".config/*/DawnCache/**",
+		".config/*/DawnGraphiteCache/**",
+		".config/*/DawnWebGPUCache/**",
+		".config/*/CachedData/**",
+		".config/*/CachedExtensionVSIXs/**",
+		".config/*/Service Worker/**",
+		".config/*/Crashpad/**",
 		".config/google-chrome/*/Cache/**",
+		".config/google-chrome/*/Code Cache/**",
+		".config/google-chrome/*/GPUCache/**",
+		".config/google-chrome/*/Service Worker/**",
+		".config/google-chrome/Crashpad/**",
+		".config/google-chrome/BrowserMetrics/**",
+		".config/google-chrome/ShaderCache/**",
 		".config/chromium/*/Cache/**",
+		".config/chromium/*/Code Cache/**",
+		".config/chromium/*/GPUCache/**",
+		".config/chromium/*/Service Worker/**",
 		".config/Code/Cache/**",
 		".config/VSCodium/Cache/**",
 		".lur-backup/**",

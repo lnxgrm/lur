@@ -87,7 +87,7 @@ To keep `full` snapshots compact without manual maintenance, `lur` always skips 
 - `.cache/**`, `.local/share/Trash/**`, `.cache/lur/**`, `.lur-backup/**`
 - `.local/share/containers/**`, `.local/share/libvirt/**`, `.local/share/gnome-boxes/**`
 - `.local/share/Steam/steamapps/**`
-- Browser & app caches (`.var/app/*/cache/**`, `.mozilla/firefox/*/storage/default/**`, `.config/google-chrome/*/Cache/**`, `.config/chromium/*/Cache/**`, `.config/Code/Cache/**`, `.config/VSCodium/Cache/**`)
+- Browser & app caches (`.var/app/*/cache/**`, `.var/app/*/config/*/Cache/**`, `.var/app/*/config/*/{Code Cache,GPUCache,CachedData,Service Worker,Crashpad}/**`, `.mozilla/firefox/*/storage/default/**`, `.mozilla/firefox/*/cache2/**`, `.config/*/Cache/**`, `.config/*/{Code Cache,GPUCache,Dawn*Cache,CachedData,CachedExtensionVSIXs,Service Worker,Crashpad}/**`, plus Chrome/Chromium/Code/VSCodium caches)
 - Restic cache detection (`--exclude-caches` for `CACHEDIR.TAG` directories and `--exclude-if-present .nobackup`)
 - Developer build artifacts (when `backup.exclude_dev_artifacts: true`): `**/node_modules`, `**/.venv`, `**/__pycache__`, `**/target/debug`, `**/target/release`
 
@@ -140,7 +140,8 @@ During `lur restore`:
 
 ## 7. Security Model
 
-- **No plaintext secrets in config or CLI arguments:** Passwords live in external secret commands, `0600`/`0400` password files, or child-only environment variables (`rclone obscure -` via `stdin`).
-- **Strict permission validation:** `CheckStrictFilePerm` rejects secret files, `env_file`s, or `rclone.conf` readable by group or others (`mode & 0077 != 0`).
-- **Signed/Verified binary updates:** `lur update` validates SHA-256 digests against `SHA256SUMS` and smoke-tests the binary before atomically replacing it.
-- **Minimal Go dependency surface:** Only `spf13/cobra`, `gopkg.in/yaml.v3`, and `golang.org/x/term` are direct Go dependencies; cryptographic storage and cloud transports delegate to audited `restic` and `rclone` binaries.
+- **Client-side end-to-end encryption:** All snapshot data, file names, and `manifest.yaml` contents are encrypted locally by `restic` (Repo v2: `AES-256-CTR` + `Poly1305-AES` AEAD, `scrypt` KDF) before reaching SMB shares or Google Drive. `lur doctor` and `lur inspect` query `restic cat config` and `restic key list --json` to verify active encryption format and keys.
+- **No plaintext secrets in config or CLI arguments:** Passwords live in external secret commands, `0600`/`0400` password files, or child-only environment variables (`rclone obscure -` via `stdin`). Interactive repository initialization enforces a minimum 12-character passphrase with confirmation.
+- **Strict directory & file permissions:** `CheckStrictFilePerm` rejects secret files, `env_file`s, or `rclone.conf` readable by group or others (`mode & 0077 != 0`), and local staging (`~/.local/share/lur`) and conflict-backup directories (`~/.lur-backup`) enforce `0700` permissions.
+- **Signed/Verified binary updates:** `lur update` validates SHA-256 digests and runs a `--version` smoke test before atomically replacing the binary.
+- **Performance tuning with zero plaintext leak:** Global or per-target `performance:` settings tune `--read-concurrency` (default `4`), `--pack-size` (`32` MiB remote / `16` MiB local), `--compression` (`max` on GDrive / `auto` elsewhere), `rclone.connections` (`12` SMB / `8` GDrive), and GDrive `--drive-chunk-size=64M --fast-list` while keeping all encryption client-side.
