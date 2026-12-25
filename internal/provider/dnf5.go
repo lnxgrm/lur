@@ -174,6 +174,11 @@ func (d *DNF5Provider) PlanRestore(ctx context.Context, src *manifest.PackageMan
 func (d *DNF5Provider) ApplyRestore(ctx context.Context, delta PackageDelta, repoFiles map[string][]byte) []string {
 	var warnings []string
 
+	if _, isOS := d.runner.(*execx.OSRunner); isOS {
+		stopSudo := execx.StartSudoKeepAlive(ctx)
+		defer stopSudo()
+	}
+
 	if delta.InstallRPMFusionFree || delta.InstallRPMFusionNonFree {
 		verRes, err := d.runner.Run(ctx, execx.CmdSpec{
 			Name: "rpm",
